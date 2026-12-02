@@ -358,14 +358,12 @@ function findPartyDocument(
 const syncTallyMasters =
   async (req, res) => {
     try {
-      const secret =
-        process.env.TALLY_SYNC_SECRET;
+      const secret = process.env.TALLY_SYNC_SECRET;
 
       if (
-        secret &&
-        req.headers[
-          "x-tally-sync-secret"
-        ] !== secret
+        !secret ||
+        !req.headers["x-tally-sync-secret"] ||
+        req.headers["x-tally-sync-secret"] !== secret
       ) {
         return res.status(401).json({
           success: false,

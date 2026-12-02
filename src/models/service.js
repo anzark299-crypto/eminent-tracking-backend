@@ -1,4 +1,4 @@
-﻿const mongoose = require("mongoose");
+const mongoose = require("mongoose");
 
 const serviceSchema = new mongoose.Schema(
   {
@@ -35,6 +35,34 @@ const serviceSchema = new mongoose.Schema(
       default: "Piece",
     },
 
+    // Hierarchy: billable AMC/service contract may own covered equipment/components.
+    // Existing records remain standalone until explicitly reviewed and linked.
+    parentService: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Service",
+      default: null,
+      index: true,
+    },
+
+    serviceRole: {
+      type: String,
+      enum: ["standalone", "contract", "equipment", "component"],
+      default: "standalone",
+      index: true,
+    },
+
+    sourceSystem: {
+      type: String,
+      enum: ["manual", "tally"],
+      default: "manual",
+    },
+
+    tallyStockItemName: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+
     status: {
       type: String,
       enum: ["active", "inactive"],
@@ -45,6 +73,8 @@ const serviceSchema = new mongoose.Schema(
     timestamps: true,
   }
 );
+
+serviceSchema.index({ parentService: 1, name: 1 });
 
 const Service = mongoose.model("Service", serviceSchema);
 

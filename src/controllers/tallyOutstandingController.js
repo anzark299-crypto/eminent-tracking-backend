@@ -1,12 +1,10 @@
-﻿const mongoose = require("mongoose");
+const mongoose = require("mongoose");
 
 const TallyOutstanding = require("../models/tallyOutstanding");
 const Customer = require("../models/customer");
 const Distributor = require("../models/distributor");
 
-const SYNC_SECRET =
-  process.env.TALLY_SYNC_SECRET ||
-  "eminent_tally_sync_2026_change_this_later";
+const SYNC_SECRET = process.env.TALLY_SYNC_SECRET;
 
 // ============================================================
 // HELPERS
@@ -458,7 +456,7 @@ const syncTallyOutstanding =
           "x-tally-sync-secret"
         ];
 
-      if (secret !== SYNC_SECRET) {
+      if (!SYNC_SECRET || !secret || secret !== SYNC_SECRET) {
         return res.status(401).json({
           success: false,
           message:

@@ -1,4 +1,4 @@
-﻿const express = require("express");
+const express = require("express");
 
 const router = express.Router();
 
@@ -40,6 +40,10 @@ const {
 const {
   getDistributorAccountSummary,
 } = require("../controllers/distributorAccountController");
+const { getTallySyncStatus, getTallyReviewQueue } = require("../controllers/tallyStatusController");
+
+router.get("/sync-status", protect, getTallySyncStatus);
+router.get("/review-queue", protect, getTallyReviewQueue);
 
 // ============================================================
 // EXISTING TALLY ROUTES
@@ -67,6 +71,7 @@ router.post(
 
 router.post(
   "/payments/confirm-invoice",
+  protect,
   confirmTallyPaymentForInvoice
 );
 
@@ -86,11 +91,13 @@ router.post(
 
 router.get(
   "/customer/:customerId/transactions",
+  protect,
   getCustomerTallyTransactions
 );
 
 router.get(
   "/distributor/:distributorId/transactions",
+  protect,
   getDistributorTallyTransactions
 );
 
@@ -100,6 +107,7 @@ router.get(
 
 router.get(
   "/customer/:customerId/payments",
+  protect,
   (req, res, next) => {
     req.query.customerId = req.params.customerId;
     next();
@@ -109,6 +117,7 @@ router.get(
 
 router.get(
   "/distributor/:distributorId/payments",
+  protect,
   (req, res, next) => {
     req.query.distributorId = req.params.distributorId;
     next();
@@ -122,6 +131,7 @@ router.get(
 
 router.get(
   "/distributor/:distributorId/account-summary",
+  protect,
   getDistributorAccountSummary
 );
 
@@ -136,11 +146,13 @@ router.post(
 
 router.get(
   "/customer/:customerId/outstanding",
+  protect,
   getCustomerTallyOutstanding
 );
 
 router.get(
   "/distributor/:distributorId/outstanding",
+  protect,
   getDistributorTallyOutstanding
 );
 

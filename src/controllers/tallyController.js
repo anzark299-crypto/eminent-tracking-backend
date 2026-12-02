@@ -53,17 +53,18 @@ function parseTallyDate(value) {
 // ============================================================
 
 function checkSyncSecret(req, res) {
-  const expectedSecret =
-    process.env.TALLY_SYNC_SECRET ||
-    "eminent_tally_sync_2026_change_this_later";
+  const expectedSecret = process.env.TALLY_SYNC_SECRET;
+  const receivedSecret = req.headers["x-tally-sync-secret"];
 
-  const receivedSecret =
-    req.headers["x-tally-sync-secret"];
+  if (!expectedSecret) {
+    res.status(503).json({
+      success: false,
+      message: "Tally sync is not configured on the server",
+    });
+    return false;
+  }
 
-  if (
-    !receivedSecret ||
-    receivedSecret !== expectedSecret
-  ) {
+  if (!receivedSecret || receivedSecret !== expectedSecret) {
     res.status(401).json({
       success: false,
       message: "Unauthorized Tally sync request",
@@ -1344,8 +1345,6 @@ async function syncTallyPayments(
 
  async function getTallyPayments(req, res) {
    try {
-    console.log("TALLY PAYMENT DEBUG QUERY:", req.query);
-    console.log("TALLY PAYMENT DEBUG PARAMS:", req.params);
      const Payment = require("../models/payment");
 
      const filter = {};

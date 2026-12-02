@@ -5,9 +5,7 @@ const Customer = require("../models/customer");
 const Distributor = require("../models/distributor");
 const { syncTallyRelationships } = require("../services/tallyRelationshipSyncService");
 
-const SYNC_SECRET =
-  process.env.TALLY_SYNC_SECRET ||
-  "eminent_tally_sync_2026_change_this_later";
+const SYNC_SECRET = process.env.TALLY_SYNC_SECRET;
 
 // ============================================================
 // HELPERS
@@ -836,7 +834,7 @@ const syncTallyTransactions =
           "x-tally-sync-secret"
         ];
 
-      if (secret !== SYNC_SECRET) {
+      if (!SYNC_SECRET || !secret || secret !== SYNC_SECRET) {
         return res.status(401).json({
           success: false,
           message:

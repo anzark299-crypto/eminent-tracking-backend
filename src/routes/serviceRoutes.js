@@ -4,6 +4,7 @@ const {
   createService,
   getServices,
   getServiceById,
+  getServiceTree,
   updateService,
   deleteService,
 } = require("../controllers/serviceController");
@@ -28,6 +29,7 @@ router.get("/", protect, getServices);
 // GET SINGLE SERVICE
 // ==========================================================
 
+router.get("/:id/tree", protect, getServiceTree);
 router.get("/:id", protect, getServiceById);
 
 // ==========================================================

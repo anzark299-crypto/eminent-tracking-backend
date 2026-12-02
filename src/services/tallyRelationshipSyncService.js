@@ -2,9 +2,6 @@ const TallyTransaction = require("../models/tallyTransaction");
 const Payment = require("../models/payment");
 const Invoice = require("../models/invoice");
 const PurchaseOrder = require("../models/purchaseOrder");
-const CustomerService = require("../models/customerService");
-const DistributorService = require("../models/distributorService");
-const Service = require("../models/service");
 const TallyOutstanding = require("../models/tallyOutstanding");
 
 function clean(value) {
@@ -266,102 +263,11 @@ function itemName(item) {
   return actualName || null;
 }
 
-async function ensureTallyService(transaction, item) {
-  const name = itemName(item);
-  if (!name || !transaction.tallyVoucherIdentity) return null;
-
-  let service = await Service.findOne({
-    name: { $regex: `^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, $options: "i" },
-  });
-
-  if (!service) {
-    service = await Service.create({
-      name,
-      description: clean(item.description || item.stockItemName),
-      unit: "Piece",
-      status: "active",
-    });
-  }
-
-  const serviceDate = toDate(transaction.transactionDate) || new Date();
-  const amount = positiveNumber(item.amount) || positiveNumber(transaction.totalAmount);
-
-  if (transaction.partyType === "customer" && transaction.customer) {
-    const existing = await CustomerService.findOne({
-      customer: transaction.customer,
-      tallyVoucherIdentity: transaction.tallyVoucherIdentity,
-      tallyItemName: name,
-    });
-
-    const data = {
-      customer: transaction.customer,
-      service: service._id,
-      startDate: serviceDate,
-      endDate: serviceDate,
-      amount,
-      paymentStatus: "unpaid",
-      paymentDate: null,
-      poNumber: clean(item.orderNumber) || undefined,
-      billingCycle: "one_time",
-      status: "active",
-      tallyVoucherIdentity: transaction.tallyVoucherIdentity,
-      tallyVoucherIdentityType: transaction.tallyVoucherIdentityType || null,
-      tallyItemName: name,
-      tallyLinkedAutomatically: true,
-      tallyLastSyncedAt: new Date(),
-    };
-
-    if (existing) {
-      Object.assign(existing, data);
-      await existing.save();
-      return existing;
-    }
-
-    return CustomerService.create(data);
-  }
-
-  if (transaction.partyType === "distributor" && transaction.distributor) {
-    const existing = await DistributorService.findOne({
-      distributor: transaction.distributor,
-      tallyVoucherIdentity: transaction.tallyVoucherIdentity,
-      tallyItemName: name,
-    });
-
-    const quantity = positiveNumber(item.billedQty) || positiveNumber(item.actualQty) || 1;
-    const purchasePrice = positiveNumber(item.rate) || (amount / quantity);
-
-    const data = {
-      distributor: transaction.distributor,
-      service: service._id,
-      quantity,
-      purchasePrice,
-      purchaseDate: serviceDate,
-      serviceStartDate: serviceDate,
-      serviceEndDate: serviceDate,
-      totalPayableAmount: amount,
-      paymentType: "one_time",
-      installmentFrequency: null,
-      installmentAmount: null,
-      numberOfInstallments: null,
-      firstPaymentDueDate: null,
-      tallyVoucherIdentity: transaction.tallyVoucherIdentity,
-      tallyVoucherIdentityType: transaction.tallyVoucherIdentityType || null,
-      tallyItemName: name,
-      tallyLinkedAutomatically: true,
-      tallyLastSyncedAt: new Date(),
-    };
-
-    if (existing) {
-      Object.assign(existing, data);
-      await existing.save();
-      return existing;
-    }
-
-    return DistributorService.create(data);
-  }
-
-  return null;
-}
+// Tally voucher inventory lines are accounting items, not proof of an AMC or
+// service contract. Do not turn every stock item into a CustomerService or
+// DistributorService assignment, and never use the voucher date as a service
+// coverage period. The complete item lines remain on TallyTransaction for
+// account activity and later explicit service review/linking.
 
 async function ensureTallyPurchaseOrder(transaction, item, serviceRecord) {
   const poNumber = clean(item?.orderNumber);
@@ -393,10 +299,12 @@ async function ensureTallyPurchaseOrder(transaction, item, serviceRecord) {
     tallyLastSyncedAt: new Date(),
   };
 
-  if (transaction.partyType === "customer") {
-    data.customerService = serviceRecord?._id || null;
-  } else {
-    data.distributorService = serviceRecord?._id || null;
+  if (serviceRecord?._id) {
+    if (transaction.partyType === "customer") {
+      data.customerService = serviceRecord._id;
+    } else {
+      data.distributorService = serviceRecord._id;
+    }
   }
 
   if (po) {
@@ -447,8 +355,13 @@ async function ensureTallyInvoice(transaction, serviceRecord, po) {
     notes: [clean(transaction.narration), ...(transaction.inventoryEntries || []).map(itemName).filter(Boolean)].filter(Boolean).join(" | ") || undefined,
   };
 
-  if (transaction.partyType === "customer") data.customerService = serviceRecord?._id || null;
-  else data.distributorService = serviceRecord?._id || null;
+  if (serviceRecord?._id) {
+    if (transaction.partyType === "customer") {
+      data.customerService = serviceRecord._id;
+    } else {
+      data.distributorService = serviceRecord._id;
+    }
+  }
 
   if (invoice) {
     // Never erase a manually entered PDF or an already established installment plan.
@@ -472,15 +385,11 @@ async function ensureTallyInvoice(transaction, serviceRecord, po) {
 async function materializeTallyTransaction(transaction) {
   if (!transaction || transaction.isCancelled) return { service: null, po: null, invoice: null };
 
-  let serviceRecord = null;
+  // Keep accounting inventory lines on the Tally transaction. A voucher date
+  // is not a service start/end date, and a stock item is not automatically a
+  // separately billable contract or service assignment.
+  const serviceRecord = null;
   const items = Array.isArray(transaction.inventoryEntries) ? transaction.inventoryEntries : [];
-  if (items.length) {
-    // One service record per Tally voucher + item. This keeps the customer's/distributor's
-    // service list tied to the exact accounting transaction and prevents duplicates.
-    for (const item of items) {
-      serviceRecord = await ensureTallyService(transaction, item) || serviceRecord;
-    }
-  }
 
   let po = null;
   for (const item of items) {
@@ -600,52 +509,10 @@ async function syncTallyRelationships() {
 
       await payment.save();
       paymentsLinked++;
-    } else if (
-      // SECOND: for CUSTOMER RECEIPTS only, safely match an unallocated
-      // payment to one unique invoice with the exact same amount.
-      partyField === "customer" &&
-      payment.paymentType === "customer_receipt"
-    ) {
-      const paymentDate = new Date(payment.paymentDate);
-      const paymentAmount = Number(payment.amount || 0);
-
-      const amountMatches = Number.isFinite(paymentAmount)
-        ? invoices.filter((invoice) => {
-            const invoiceDate = new Date(invoice.invoiceDate);
-            const invoiceAmount = Number(invoice.amount || 0);
-
-            if (!Number.isFinite(invoiceAmount)) return false;
-            if (invoiceAmount <= 0 || paymentAmount <= 0) return false;
-            if (invoiceDate > paymentDate) return false;
-
-            return (
-              Math.round(invoiceAmount * 100) ===
-              Math.round(paymentAmount * 100)
-            );
-          })
-        : [];
-
-      if (amountMatches.length === 1) {
-        payment.invoice = amountMatches[0]._id;
-        payment.invoiceLinkedAutomatically = true;
-        payment.relationshipLinkReason =
-          "Unique exact invoice amount matched from Tally payment";
-
-        await payment.save();
-        paymentsLinked++;
-      } else {
-        payment.invoiceLinkedAutomatically = false;
-        payment.relationshipLinkReason =
-          matches.length > 1
-            ? "Multiple invoices matched Tally payment details"
-            : amountMatches.length > 1
-              ? "Multiple invoices have the same payment amount; invoice relationship requires confirmation"
-              : "Tally payment is unallocated; invoice relationship requires confirmation";
-
-        await payment.save();
-        paymentsUnlinked++;
-      }
     } else {
+      // Amount and date similarity are not proof of an invoice allocation.
+      // Keep unmatched receipts unallocated until Tally bill references or
+      // an authorised user confirms the exact invoice relationship.
       payment.invoiceLinkedAutomatically = false;
       payment.relationshipLinkReason =
         matches.length > 1

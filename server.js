@@ -27,6 +27,7 @@ const serviceInventoryRoutes = require("./src/routes/serviceInventoryRoutes");
 const purchaseOrderRoutes = require("./src/routes/purchaseOrderRoutes");
 const invoiceRoutes = require("./src/routes/invoiceRoutes");
 const activityRoutes = require("./src/routes/activityRoutes");
+const analyticsRoutes = require("./src/routes/analyticsRoutes");
 
 // ==========================
 // SERVICES
@@ -113,6 +114,7 @@ app.use("/api/service-inventory", serviceInventoryRoutes);
 
 
 app.use("/api/activities", activityRoutes);
+app.use("/api/analytics", analyticsRoutes);
 
 // ==========================
 // ROOT ROUTE

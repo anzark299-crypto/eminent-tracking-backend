@@ -1,10 +1,28 @@
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const User = require("../models/user");
+const crypto = require("crypto");
+
+const hashRefreshToken = (token) => crypto.createHash("sha256").update(String(token)).digest("hex");
+const createAccessToken = (user) => jwt.sign(
+  { userId: user._id, role: user.role },
+  process.env.JWT_SECRET,
+  { expiresIn: "7d" }
+);
+const createRefreshToken = () => crypto.randomBytes(48).toString("base64url");
+const refreshExpiry = () => new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+const safeUser = (user) => ({
+  id: user._id,
+  name: user.name,
+  email: user.email,
+  phone: user.phone,
+  role: user.role,
+});
 
 const registerUser = async (req, res) => {
   try {
-    const { name, email, phone, password } = req.body;
+    const { name, phone, password } = req.body;
+    const email = String(req.body?.email || "").trim().toLowerCase();
 
     // Check required fields
     if (!name || !email || !phone || !password) {
@@ -62,7 +80,8 @@ const registerUser = async (req, res) => {
 
 const loginUser = async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const { password } = req.body;
+    const email = String(req.body?.email || "").trim().toLowerCase();
 
     // Check required fields
     if (!email || !password) {
@@ -72,7 +91,7 @@ const loginUser = async (req, res) => {
     }
 
     // Find user
-    const user = await User.findOne({ email });
+    const user = await User.findOne({ email }).select("+refreshTokens");
 
     if (!user) {
       return res.status(401).json({
@@ -92,29 +111,20 @@ const loginUser = async (req, res) => {
       });
     }
 
-    // Create JWT
-    const token = jwt.sign(
-      {
-        userId: user._id,
-        role: user.role,
-      },
-      process.env.JWT_SECRET,
-      {
-        expiresIn: "7d",
-      }
-    );
+    // Short-lived access token plus a rotating, hashed refresh token.
+    const token = createAccessToken(user);
+    const refreshToken = createRefreshToken();
+    user.refreshTokens = (user.refreshTokens || [])
+      .filter((entry) => entry.expiresAt && new Date(entry.expiresAt) > new Date())
+      .slice(-9);
+    user.refreshTokens.push({ tokenHash: hashRefreshToken(refreshToken), expiresAt: refreshExpiry() });
+    await user.save();
 
-    // Send response
     res.status(200).json({
       message: "Login successful",
       token,
-      user: {
-        id: user._id,
-        name: user.name,
-        email: user.email,
-        phone: user.phone,
-        role: user.role,
-      },
+      refreshToken,
+      user: safeUser(user),
     });
   } catch (error) {
     console.error("Login error:", error.message);
@@ -122,6 +132,56 @@ const loginUser = async (req, res) => {
     res.status(500).json({
       message: "Server error",
     });
+  }
+};
+
+const refreshSession = async (req, res) => {
+  try {
+    const refreshToken = String(req.body?.refreshToken || "").trim();
+    if (!refreshToken) return res.status(400).json({ message: "Refresh token is required." });
+
+    const tokenHash = hashRefreshToken(refreshToken);
+    const user = await User.findOne({ "refreshTokens.tokenHash": tokenHash }).select("+refreshTokens");
+    if (!user) return res.status(401).json({ message: "Session expired. Please sign in again." });
+
+    const stored = (user.refreshTokens || []).find((entry) => entry.tokenHash === tokenHash);
+    if (!stored || new Date(stored.expiresAt) <= new Date()) {
+      user.refreshTokens = (user.refreshTokens || []).filter((entry) => entry.tokenHash !== tokenHash);
+      await user.save();
+      return res.status(401).json({ message: "Session expired. Please sign in again." });
+    }
+
+    // Rotate refresh token on every successful use; replay of the old token fails.
+    user.refreshTokens = (user.refreshTokens || []).filter((entry) => entry.tokenHash !== tokenHash);
+    const nextRefreshToken = createRefreshToken();
+    user.refreshTokens.push({ tokenHash: hashRefreshToken(nextRefreshToken), expiresAt: refreshExpiry() });
+    await user.save();
+
+    return res.status(200).json({
+      message: "Session refreshed.",
+      token: createAccessToken(user),
+      refreshToken: nextRefreshToken,
+      user: safeUser(user),
+    });
+  } catch (error) {
+    console.error("Session refresh error:", error.message);
+    return res.status(500).json({ message: "Unable to refresh the session right now." });
+  }
+};
+
+const logoutSession = async (req, res) => {
+  try {
+    const refreshToken = String(req.body?.refreshToken || "").trim();
+    if (refreshToken) {
+      await User.updateOne(
+        { "refreshTokens.tokenHash": hashRefreshToken(refreshToken) },
+        { $pull: { refreshTokens: { tokenHash: hashRefreshToken(refreshToken) } } }
+      );
+    }
+    return res.status(200).json({ message: "Signed out successfully." });
+  } catch (error) {
+    console.error("Session logout error:", error.message);
+    return res.status(200).json({ message: "Signed out locally." });
   }
 };
 
@@ -221,8 +281,9 @@ const updateProfile = async (req, res) => {
     }
 
     // Check if another user already has this email
+    const normalizedEmail = String(email).trim().toLowerCase();
     const existingUser = await User.findOne({
-      email,
+      email: normalizedEmail,
       _id: { $ne: user._id },
     });
 
@@ -234,7 +295,7 @@ const updateProfile = async (req, res) => {
 
     // Update fields
     user.name = name.trim();
-    user.email = email.trim().toLowerCase();
+    user.email = normalizedEmail;
     user.phone = phone.trim();
 
     await user.save();
@@ -259,7 +320,40 @@ const updateProfile = async (req, res) => {
 };
 
 
-const crypto = require("crypto");
+const deleteAccount = async (req, res) => {
+  try {
+    const password = String(req.body?.password || "");
+    if (!password) {
+      return res.status(400).json({ message: "Current password is required to delete the account." });
+    }
+
+    const user = await User.findById(req.user.userId);
+    if (!user) {
+      return res.status(404).json({ message: "Account not found." });
+    }
+
+    const passwordMatches = await bcrypt.compare(password, user.password);
+    if (!passwordMatches) {
+      return res.status(401).json({ message: "The password you entered is incorrect." });
+    }
+
+    // Deliberately delete only the authentication user document. Customer,
+    // distributor, service, invoice, cycle, inventory and Tally records are shared
+    // company data and must remain untouched.
+    const deletion = await User.deleteOne({ _id: user._id });
+    if (deletion.deletedCount !== 1) {
+      return res.status(409).json({ message: "Account could not be deleted. Please try again." });
+    }
+
+    return res.status(200).json({
+      message: "Account deleted successfully. You can register again using this email.",
+    });
+  } catch (error) {
+    console.error("Delete account error:", error.message);
+    return res.status(500).json({ message: "Unable to delete the account right now." });
+  }
+};
+
 const { sendPasswordResetEmail } = require("../services/emailNotificationService");
 
 // In-memory throttle for password-reset requests.
@@ -403,7 +497,7 @@ const resetPassword = async (req, res) => {
         passwordResetExpiresAt: { $gt: new Date() },
       },
       {
-        $set: { password: hashedPassword },
+        $set: { password: hashedPassword, refreshTokens: [] },
         $unset: {
           passwordResetTokenHash: "",
           passwordResetExpiresAt: "",
@@ -431,9 +525,12 @@ const resetPassword = async (req, res) => {
 module.exports = {
   registerUser,
   loginUser,
+  refreshSession,
+  logoutSession,
   saveFcmToken,
   getProfile,
   updateProfile,
+  deleteAccount,
   forgotPassword,
   resetPassword,
 };

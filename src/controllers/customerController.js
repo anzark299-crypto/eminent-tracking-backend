@@ -1,4 +1,5 @@
-﻿const Customer = require("../models/customer");
+const Customer = require("../models/customer");
+const { parseDateOnly } = require("../utils/dateOnly");
 
 // ------------------------------------
 // CREATE CUSTOMER
@@ -39,6 +40,15 @@ const createCustomer = async (req, res) => {
       }
     }
 
+    const parsedStartDate = startDate ? parseDateOnly(startDate) : null;
+    const parsedEndDate = endDate ? parseDateOnly(endDate) : null;
+    if ((startDate && !parsedStartDate) || (endDate && !parsedEndDate)) {
+      return res.status(400).json({ message: "Invalid customer start or end date" });
+    }
+    if (parsedStartDate && parsedEndDate && parsedEndDate < parsedStartDate) {
+      return res.status(400).json({ message: "Customer end date cannot be before start date" });
+    }
+
     const customer = await Customer.create({
     companyName,
     contactPerson,
@@ -49,8 +59,8 @@ const createCustomer = async (req, res) => {
     state,
     pincode,
     gstin,
-    startDate,
-    endDate,
+    startDate: parsedStartDate,
+    endDate: parsedEndDate,
     });
 
     res.status(201).json({
@@ -146,8 +156,22 @@ const updateCustomer = async (req, res) => {
     customer.address = address ?? customer.address;
     customer.city = city ?? customer.city;
     customer.state = state ?? customer.state;
-    customer.startDate = startDate ?? customer.startDate;
-    customer.endDate = endDate ?? customer.endDate;
+    const parsedStartDate = startDate !== undefined
+      ? (startDate === null || startDate === "" ? null : parseDateOnly(startDate))
+      : customer.startDate;
+    const parsedEndDate = endDate !== undefined
+      ? (endDate === null || endDate === "" ? null : parseDateOnly(endDate))
+      : customer.endDate;
+
+    if ((startDate && !parsedStartDate) || (endDate && !parsedEndDate)) {
+      return res.status(400).json({ message: "Invalid customer start or end date" });
+    }
+    if (parsedStartDate && parsedEndDate && parsedEndDate < parsedStartDate) {
+      return res.status(400).json({ message: "Customer end date cannot be before start date" });
+    }
+
+    customer.startDate = parsedStartDate;
+    customer.endDate = parsedEndDate;
     customer.pincode = pincode ?? customer.pincode;
     customer.gstin = gstin
       ? gstin.toUpperCase()

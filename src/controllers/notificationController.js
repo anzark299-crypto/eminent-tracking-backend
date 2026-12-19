@@ -1,3 +1,4 @@
+  const mongoose = require("mongoose");
   const Notification = require("../models/notification");
   const User = require("../models/user");
   const { getMessaging } = require("firebase-admin/messaging");
@@ -11,14 +12,14 @@
       console.log("Logged in user ID:", req.user.userId);
 
       const notifications = await Notification.find({
-        "recipients.user": req.user.userId,
+        recipients: { $elemMatch: { user: req.user.userId, dismissedAt: null } },
       })
         .populate("customer", "companyName")
         .populate(
           "customerService",
           "startDate endDate amount status"
         )
-        .populate("recipients.user", "name email role")
+
         .sort({ createdAt: -1 });
 
       // Find this user's individual read status
@@ -27,18 +28,14 @@
           const notificationData = notification.toObject();
 
           const recipient = notification.recipients.find(
-            (item) =>
-              item.user &&
-              item.user._id.toString() ===
-                req.user.userId.toString()
+            (item) => String(item.user) === String(req.user.userId)
           );
 
           
           // Flutter already expects notification["read"]
-          notificationData.read = recipient
-            ? recipient.read
-            : false;
-
+          notificationData.read = recipient ? recipient.read : false;
+          notificationData.pinned = recipient ? recipient.pinned === true : false;
+          delete notificationData.recipients;
           return notificationData;
         }
       );
@@ -113,6 +110,7 @@
           $elemMatch: {
             user: req.user.userId,
             read: false,
+            dismissedAt: null,
           },
         },
       });
@@ -148,6 +146,7 @@
             recipients: {
               $elemMatch: {
                 user: req.user.userId,
+                dismissedAt: null,
               },
             },
           },
@@ -173,7 +172,6 @@
       res.status(200).json({
         success: true,
         message: "Notification marked as read",
-        notification,
       });
     } catch (error) {
       console.error(
@@ -200,6 +198,7 @@
             $elemMatch: {
               user: req.user.userId,
               read: false,
+              dismissedAt: null,
             },
           },
         },
@@ -215,6 +214,7 @@
             {
               "recipient.user": req.user.userId,
               "recipient.read": false,
+              "recipient.dismissedAt": null,
             },
           ],
         }
@@ -236,6 +236,192 @@
       });
     }
   };
+  // MARK ONE AS UNREAD
+  const markNotificationAsUnread = async (req, res) => {
+    try {
+      const notification = await Notification.findOneAndUpdate(
+        { _id: req.params.id, recipients: { $elemMatch: { user: req.user.userId, dismissedAt: null } } },
+        { $set: { "recipients.$.read": false } },
+        { new: true }
+      );
+      if (!notification) return res.status(404).json({ success: false, message: "Notification not found" });
+      return res.json({ success: true, message: "Marked as unread" });
+    } catch (error) {
+      return res.status(500).json({ success: false, message: "Failed to mark as unread" });
+    }
+  };
+
+  // PIN / UNPIN FOR THE CURRENT USER
+  const setNotificationPinned = async (req, res) => {
+    try {
+      const pinned = req.body?.pinned === true;
+      const notification = await Notification.findOneAndUpdate(
+        { _id: req.params.id, recipients: { $elemMatch: { user: req.user.userId, dismissedAt: null } } },
+        { $set: { "recipients.$.pinned": pinned } },
+        { new: true }
+      );
+      if (!notification) return res.status(404).json({ success: false, message: "Notification not found" });
+      return res.json({ success: true, pinned });
+    } catch (error) {
+      return res.status(500).json({ success: false, message: "Failed to update pin" });
+    }
+  };
+
+  // DISMISS IS PER-USER: preserve shared notification/history for other recipients.
+  const dismissNotification = async (req, res) => {
+    try {
+      const result = await Notification.updateOne(
+        { _id: req.params.id, recipients: { $elemMatch: { user: req.user.userId } } },
+        { $set: { "recipients.$.dismissedAt": new Date(), "recipients.$.pinned": false } }
+      );
+      if (!result.matchedCount) return res.status(404).json({ success: false, message: "Notification not found" });
+      return res.json({ success: true, message: "Notification removed from your inbox" });
+    } catch (error) {
+      return res.status(500).json({ success: false, message: "Failed to remove notification" });
+    }
+  };
+
+  const clearMyNotifications = async (req, res) => {
+    try {
+      await Notification.updateMany(
+        { recipients: { $elemMatch: { user: req.user.userId, dismissedAt: null, pinned: { $ne: true } } } },
+        { $set: { "recipients.$[recipient].dismissedAt": new Date() } },
+        { arrayFilters: [{ "recipient.user": req.user.userId, "recipient.dismissedAt": null, "recipient.pinned": { $ne: true } }] }
+      );
+      return res.json({ success: true, message: "Your notification inbox was cleared" });
+    } catch (error) {
+      return res.status(500).json({ success: false, message: "Failed to clear notifications" });
+    }
+  };
+
+  const getNotificationOverview = async (req, res) => {
+    try {
+      const generated = await Notification.aggregate([
+        {
+          $match: {
+            "recipients.user": new mongoose.Types.ObjectId(req.user.userId),
+          },
+        },
+        {
+          $group: {
+            _id: "$type",
+            lastGenerated: { $max: "$createdAt" },
+            totalGenerated: { $sum: 1 },
+          },
+        },
+      ]);
+      const generatedByType = new Map(generated.map((item) => [item._id, item]));
+      const expiryEnabled = process.env.ENABLE_EXPIRY_NOTIFICATIONS === "true";
+      const catalog = [
+        { type: "service_expiry", name: "Customer and distributor service expiry", module: "Customer Services + Distributor Services", trigger: "Configured expiry milestones (30/15/7 days where applicable)", channels: ["in-app", "push", "email"], frequency: "Daily check at 9:00 AM IST", recipients: "Staff/admin users; related contacts where configured", enabled: expiryEnabled },
+        { type: "service_expired", name: "Customer and distributor service expired", module: "Customer Services + Distributor Services", trigger: "Service end date reached", channels: ["in-app", "push", "email"], frequency: "Daily check at 9:00 AM IST", recipients: "Staff/admin users; related contacts where configured", enabled: expiryEnabled },
+        { type: "payment_due", name: "Payment due", module: "Payments", trigger: "7 days before / on due date", channels: ["in-app", "push", "email"], frequency: "Daily check at 9:00 AM IST", recipients: "Staff/admin users", enabled: expiryEnabled },
+        { type: "payment_overdue", name: "Payment overdue", module: "Payments", trigger: "Past due date", channels: ["in-app", "push", "email"], frequency: "Daily check at 9:00 AM IST", recipients: "Staff/admin users", enabled: expiryEnabled },
+        { type: "invoice", name: "Invoice notifications", module: "Billing", trigger: "No automated trigger verified in current checker", channels: ["in-app"], frequency: "Event-based when created by an application workflow", recipients: "Assigned recipients", enabled: false },
+        { type: "purchase_order", name: "Purchase order information", module: "Relations / PO", trigger: "No automated trigger verified", channels: ["in-app"], frequency: "Not scheduled", recipients: "Not configured", enabled: false },
+        { type: "inventory", name: "Inventory warranty / coverage", module: "Inventory", trigger: "Not currently scheduled", channels: ["in-app"], frequency: "Not scheduled", recipients: "Not configured", enabled: false },
+        { type: "quotation", name: "Quotation follow-up", module: "Quotations", trigger: "Not currently scheduled", channels: ["in-app"], frequency: "Not scheduled", recipients: "Not configured", enabled: false },
+        { type: "import", name: "Excel import issues", module: "Imports", trigger: "Not currently scheduled", channels: ["in-app"], frequency: "Not scheduled", recipients: "Not configured", enabled: false },
+        { type: "tally", name: "Tally sync failures", module: "Tally", trigger: "Not currently scheduled", channels: ["in-app"], frequency: "Not scheduled", recipients: "Not configured", enabled: false },
+        { type: "general", name: "General / system notifications", module: "System", trigger: "Created by application workflows or test action", channels: ["in-app"], frequency: "Event-based", recipients: "Explicitly assigned recipients", enabled: true },
+      ].map((item) => {
+        const stats = generatedByType.get(item.type);
+        return {
+          ...item,
+          lastGenerated: stats?.lastGenerated || null,
+          totalGenerated: stats?.totalGenerated || 0,
+          deliveryStatus: item.channels.length > 1
+            ? "Notification creation is recorded; push/email delivery outcomes are not yet persisted per notification"
+            : "In-app record only; no external delivery receipt",
+        };
+      });
+      return res.json({ success: true, notifications: catalog });
+    } catch (error) {
+      console.error("Notification overview error:", error.message);
+      return res.status(500).json({ success: false, message: "Failed to load notification overview" });
+    }
+  };
+
+  const getNotificationHistory = async (req, res) => {
+    try {
+      const records = await Notification.find({ "recipients.user": req.user.userId })
+        .sort({ createdAt: -1 }).limit(300).lean();
+      const history = records.map((record) => {
+        const recipient = (record.recipients || []).find(
+          (item) => String(item.user) === String(req.user.userId)
+        ) || {};
+
+        const { recipients, ...safeRecord } = record;
+
+        return {
+          ...safeRecord,
+          read: recipient.read === true,
+          pinned: recipient.pinned === true,
+          dismissedAt: recipient.dismissedAt || null,
+        };
+      });
+      return res.json({ success: true, notifications: history });
+    } catch (error) {
+      return res.status(500).json({ success: false, message: "Failed to load notification history" });
+    }
+  };
+
+  const getNotificationPreferences = async (req, res) => {
+    try {
+      const user = await User.findById(req.user.userId).select("notificationPreferences");
+      if (!user) return res.status(404).json({ success: false, message: "User not found" });
+      return res.json({ success: true, preferences: user.notificationPreferences || {} });
+    } catch (error) {
+      return res.status(500).json({ success: false, message: "Failed to load preferences" });
+    }
+  };
+
+  const updateNotificationPreferences = async (req, res) => {
+    try {
+      const time = String(req.body?.dailyReminderTime || "09:00");
+      if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) return res.status(400).json({ success: false, message: "Time must use HH:MM format" });
+      const allowedCategories = [
+        "customer_service",
+        "distributor_service",
+        "payment",
+        "purchase_order",
+        "inventory",
+        "quotation",
+        "import",
+        "tally",
+      ];
+
+      if (!Array.isArray(req.body?.categories)) {
+        return res.status(400).json({
+          success: false,
+          message: "Categories must be an array",
+        });
+      }
+
+      if (
+        req.body.categories.some(
+          (category) =>
+            typeof category !== "string" ||
+            !allowedCategories.includes(category)
+        )
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: "One or more notification categories are invalid",
+        });
+      }
+
+      const categories = [...new Set(req.body.categories)];
+      const user = await User.findByIdAndUpdate(req.user.userId, {
+        $set: { "notificationPreferences.dailyRemindersEnabled": req.body?.dailyRemindersEnabled !== false, "notificationPreferences.dailyReminderTime": time, "notificationPreferences.categories": categories },
+      }, { new: true, runValidators: true }).select("notificationPreferences");
+      if (!user) return res.status(404).json({ success: false, message: "User not found" });
+      return res.json({ success: true, preferences: user.notificationPreferences });
+    } catch (error) {
+      return res.status(500).json({ success: false, message: "Failed to save preferences" });
+    }
+  };
+
   const sendTestPushNotification = async (req, res) => {
     try {
       const user = await User.findById(req.user.userId).select("fcmTokens");
@@ -331,6 +517,14 @@
     getUnreadNotificationCount,
     markNotificationAsRead,
     markAllNotificationsAsRead,
+    markNotificationAsUnread,
+    setNotificationPinned,
+    dismissNotification,
+    clearMyNotifications,
+    getNotificationOverview,
+    getNotificationHistory,
+    getNotificationPreferences,
+    updateNotificationPreferences,
     createTestNotification,
     sendTestPushNotification,
     sendTestEmail,

@@ -3,7 +3,19 @@ const Customer = require("../models/customer");
 const Service = require("../models/service");
 const Distributor = require("../models/distributor");
 const DistributorService = require("../models/distributorService");
+const ServiceCycle = require("../models/serviceCycle");
 const Activity = require("../models/activity");
+const CycleInventory = require("../models/cycleInventory");
+const Invoice = require("../models/invoice");
+const PurchaseOrder = require("../models/purchaseOrder");
+const Quotation = require("../models/quotation");
+const TallyTransaction = require("../models/tallyTransaction");
+const { parseDateOnly, deriveServiceStatus } = require("../utils/dateOnly");
+const { ensureInitialCyclesForAssignment } = require("../services/serviceCycleProvisioningService");
+
+const getLatestCustomerCycle = async (assignmentId) => ServiceCycle.findOne({ customerService: assignmentId })
+  .sort({ cycleNumber: -1, createdAt: -1 })
+  .lean();
 
 const resolveCounterpartDistributorServiceId = async (customerService) => {
   const distributorId =
@@ -103,10 +115,10 @@ const createCustomerService = async (req, res) => {
     }
 
     // Validate dates
-    const start = new Date(startDate);
-    const end = new Date(endDate);
+    const start = parseDateOnly(startDate);
+    const end = parseDateOnly(endDate);
 
-    if (isNaN(start.getTime()) || isNaN(end.getTime())) {
+    if (!start || !end) {
       return res.status(400).json({
         message: "Invalid service dates",
       });
@@ -118,6 +130,11 @@ const createCustomerService = async (req, res) => {
       });
     }
 
+    const parsedPaymentDate = paymentDate ? parseDateOnly(paymentDate) : null;
+    if (paymentDate && !parsedPaymentDate) {
+      return res.status(400).json({ message: "Invalid payment date" });
+    }
+
     // Create customer service
     const customerService = await CustomerService.create({
       customer,
@@ -125,12 +142,13 @@ const createCustomerService = async (req, res) => {
       linkedDistributor: linkedDistributor || null,
       startDate: start,
       endDate: end,
+      status: deriveServiceStatus(end),
       amount,
       poNumber,
       billingCycle,
       reminderDaysBefore,
       paymentStatus,
-      paymentDate: paymentDate ? new Date(paymentDate) : null,
+      paymentDate: parsedPaymentDate,
     });
 
     // Safely sync the reverse relationship only for a unique match.
@@ -170,6 +188,21 @@ const createCustomerService = async (req, res) => {
       }
     }
 
+    // Create the initial service cycle on the server so manual entry and
+    // integrations using this endpoint follow the same idempotent path.
+    let cycleProvisioning = null;
+    try {
+      cycleProvisioning = await ensureInitialCyclesForAssignment({
+        serviceType: "customer",
+        assignmentId: customerService._id,
+      });
+    } catch (cycleError) {
+      // The assignment is already saved. Keep the successful assignment
+      // response usable; the cycle GET endpoint retries provisioning safely.
+      console.error("Initial customer cycle provisioning warning:", cycleError.message);
+      cycleProvisioning = { created: false, warning: cycleError.message };
+    }
+
     // Return populated data
     await customerService.populate("customer");
     await customerService.populate("service");
@@ -189,6 +222,7 @@ const createCustomerService = async (req, res) => {
     res.status(201).json({
       message: "Customer service created successfully",
       customerService,
+      cycleProvisioning,
     });
   } catch (error) {
     console.error(
@@ -218,6 +252,7 @@ const getCustomerServices = async (req, res) => {
         ...item.toObject(),
         counterpartServiceId:
           await resolveCounterpartDistributorServiceId(item),
+        currentCycle: await getLatestCustomerCycle(item._id),
       }))),
     });
   } catch (error) {
@@ -250,6 +285,7 @@ const getCustomerServicesByCustomer = async (req, res) => {
         ...item.toObject(),
         counterpartServiceId:
           await resolveCounterpartDistributorServiceId(item),
+        currentCycle: await getLatestCustomerCycle(item._id),
       }))),
     });
   } catch (error) {
@@ -287,6 +323,7 @@ const getCustomerServiceById = async (req, res) => {
         ...customerService.toObject(),
         counterpartServiceId:
           await resolveCounterpartDistributorServiceId(customerService),
+        currentCycle: await getLatestCustomerCycle(customerService._id),
       },
     });
   } catch (error) {
@@ -379,11 +416,19 @@ const updateCustomerService = async (req, res) => {
     }
 
     if (startDate) {
-      customerService.startDate = new Date(startDate);
+      const parsedStartDate = parseDateOnly(startDate);
+      if (!parsedStartDate) {
+        return res.status(400).json({ message: "Invalid service start date" });
+      }
+      customerService.startDate = parsedStartDate;
     }
 
     if (endDate) {
-      customerService.endDate = new Date(endDate);
+      const parsedEndDate = parseDateOnly(endDate);
+      if (!parsedEndDate) {
+        return res.status(400).json({ message: "Invalid service end date" });
+      }
+      customerService.endDate = parsedEndDate;
     }
 
     if (amount !== undefined) {
@@ -398,8 +443,8 @@ const updateCustomerService = async (req, res) => {
       customerService.billingCycle = billingCycle;
     }
 
-    if (status !== undefined) {
-      customerService.status = status;
+    if (status !== undefined && !["active", "expired", "cancelled"].includes(status)) {
+      return res.status(400).json({ message: "Invalid customer service status" });
     }
 
     if (reminderDaysBefore !== undefined) {
@@ -424,7 +469,10 @@ const updateCustomerService = async (req, res) => {
       customerService.paymentDate =
         paymentDate === null || paymentDate === ""
           ? null
-          : new Date(paymentDate);
+          : parseDateOnly(paymentDate);
+      if (paymentDate && !customerService.paymentDate) {
+        return res.status(400).json({ message: "Invalid payment date" });
+      }
     }
 
     // Validate dates after updating
@@ -436,6 +484,12 @@ const updateCustomerService = async (req, res) => {
         message: "End date must be after start date",
       });
     }
+
+    customerService.status = deriveServiceStatus(
+      customerService.endDate,
+      customerService.status,
+      status
+    );
 
     await customerService.save();
 
@@ -613,9 +667,7 @@ const generateInstallments = ({
 // ------------------------------------
 const deleteCustomerService = async (req, res) => {
   try {
-    const customerService = await CustomerService.findById(
-      req.params.id
-    );
+    const customerService = await CustomerService.findById(req.params.id);
 
     if (!customerService) {
       return res.status(404).json({
@@ -623,20 +675,49 @@ const deleteCustomerService = async (req, res) => {
       });
     }
 
+    if (customerService.tallyLinkedAutomatically === true) {
+      return res.status(409).json({
+        message: "Tally-linked services cannot be deleted here.",
+      });
+    }
+
+    const id = customerService._id;
+
+    const checks = await Promise.all([
+      Activity.exists({ customerService: id }),
+      CycleInventory.exists({ customerService: id }),
+      Invoice.exists({ customerService: id }),
+      PurchaseOrder.exists({ customerService: id }),
+      Quotation.exists({ customerService: id }),
+      ServiceCycle.exists({ customerService: id }),
+      TallyTransaction.exists({ customerService: id }),
+    ]);
+
+    const dependencies = [
+      "activity history",
+      "cycle inventory",
+      "invoices",
+      "purchase orders",
+      "quotations",
+      "service cycles",
+      "Tally transactions",
+    ].filter((label, index) => checks[index]);
+
+    if (dependencies.length > 0) {
+      return res.status(409).json({
+        message: `Cannot delete this customer service because it has linked records: ${dependencies.join(", ")}.`,
+        dependencies,
+      });
+    }
+
     await customerService.deleteOne();
 
-    res.status(200).json({
+    return res.status(200).json({
       message: "Customer service deleted successfully",
     });
   } catch (error) {
-    console.error(
-      "Delete customer service error:",
-      error.message
-    );
-
-    res.status(500).json({
-      message: "Server error",
-    });
+    console.error("Delete customer service error:", error.message);
+    return res.status(500).json({ message: "Server error" });
   }
 };
 

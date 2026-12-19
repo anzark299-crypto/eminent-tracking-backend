@@ -5,6 +5,14 @@ const {
   getUnreadNotificationCount,
   markNotificationAsRead,
   markAllNotificationsAsRead,
+  markNotificationAsUnread,
+  setNotificationPinned,
+  dismissNotification,
+  clearMyNotifications,
+  getNotificationOverview,
+  getNotificationHistory,
+  getNotificationPreferences,
+  updateNotificationPreferences,
   createTestNotification,
   sendTestPushNotification,
   sendTestEmail,
@@ -34,6 +42,13 @@ router.post("/test-push", protect, sendTestPushNotification);
 router.post("/test", protect, createTestNotification);
 
 // ==========================================
+// Notification catalogue, audit history and per-user reminder preferences.
+router.get("/overview", protect, getNotificationOverview);
+router.get("/history", protect, getNotificationHistory);
+router.get("/preferences", protect, getNotificationPreferences);
+router.put("/preferences", protect, updateNotificationPreferences);
+router.put("/clear-all", protect, clearMyNotifications);
+
 // GET ALL MY NOTIFICATIONS
 // ==========================================
 
@@ -50,6 +65,9 @@ router.get("/unread-count", protect, getUnreadNotificationCount);
 // ==========================================
 
 router.put("/:id/read", protect, markNotificationAsRead);
+router.put("/:id/unread", protect, markNotificationAsUnread);
+router.put("/:id/pin", protect, setNotificationPinned);
+router.delete("/:id", protect, dismissNotification);
 
 // ==========================================
 // MARK ALL AS READ

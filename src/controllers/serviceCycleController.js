@@ -11,17 +11,14 @@ const PurchaseOrder = require("../models/purchaseOrder");
 const Invoice = require("../models/invoice");
 const Payment = require("../models/payment");
 const CycleInventory = require("../models/cycleInventory");
+const { parseDateOnly } = require("../utils/dateOnly");
 
 const isValidId = (id) => mongoose.Types.ObjectId.isValid(id);
 
 const sameId = (a, b) =>
   Boolean(a && b && String(a) === String(b));
 
-const parseDate = (value) => {
-  if (!value) return null;
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? null : date;
-};
+const parseDate = (value) => parseDateOnly(value);
 
 const validatePartyAssignment = async ({
   agreement,
@@ -528,15 +525,68 @@ const getServiceCyclesByAssignment = async (req, res) => {
                 })
                   .populate(
                     "invoice",
-                    "invoiceNumber invoiceDate amount status tallyPaymentStatus"
+                    "invoiceNumber invoiceDate amount status tallyPaymentStatus serviceCycle customerService distributorService"
                   )
                   .sort({ paymentDate: 1, createdAt: 1 })
                   .lean()
               : [];
 
+            const customerCycleId = agreement.customer
+              ? String(cycle._id)
+              : counterpartCycle && agreement.counterpartAgreement
+                ? String(counterpartCycle._id)
+                : null;
+            const distributorCycleId = agreement.distributor
+              ? String(cycle._id)
+              : counterpartCycle && agreement.counterpartAgreement
+                ? String(counterpartCycle._id)
+                : null;
+
+            const withRelationshipSide = (document, fallbackCycleId) => {
+              const plain = document?.toObject ? document.toObject() : { ...document };
+              const linkedCycleId = plain.serviceCycle ? String(plain.serviceCycle) : fallbackCycleId;
+              plain.relationshipSide = linkedCycleId && customerCycleId && linkedCycleId === customerCycleId
+                ? "customer"
+                : linkedCycleId && distributorCycleId && linkedCycleId === distributorCycleId
+                  ? "distributor"
+                  : plain.customerService ? "customer"
+                    : plain.distributorService ? "distributor" : "shared";
+              return plain;
+            };
+
+            const customerDocuments = {
+              quotations: quotations.map((item) => withRelationshipSide(item, null)).filter((item) => item.relationshipSide === "customer"),
+              purchaseOrders: purchaseOrders.map((item) => withRelationshipSide(item, null)).filter((item) => item.relationshipSide === "customer"),
+              invoices: invoices.map((item) => withRelationshipSide(item, null)).filter((item) => item.relationshipSide === "customer"),
+            };
+            const distributorDocuments = {
+              quotations: quotations.map((item) => withRelationshipSide(item, null)).filter((item) => item.relationshipSide === "distributor"),
+              purchaseOrders: purchaseOrders.map((item) => withRelationshipSide(item, null)).filter((item) => item.relationshipSide === "distributor"),
+              invoices: invoices.map((item) => withRelationshipSide(item, null)).filter((item) => item.relationshipSide === "distributor"),
+            };
+            const cyclePayments = payments.map((payment) => {
+              const plain = payment?.toObject ? payment.toObject() : { ...payment };
+              const invoice = plain.invoice || {};
+              const linkedCycleId = invoice.serviceCycle ? String(invoice.serviceCycle) : null;
+              plain.relationshipSide = linkedCycleId && customerCycleId && linkedCycleId === customerCycleId
+                ? "customer"
+                : linkedCycleId && distributorCycleId && linkedCycleId === distributorCycleId
+                  ? "distributor"
+                  : invoice.customerService ? "customer"
+                    : invoice.distributorService ? "distributor" : "shared";
+              return plain;
+            });
+
             return {
               ...cycle.toObject(),
-              documents: { quotations, purchaseOrders, invoices, payments },
+              documents: {
+                quotations: quotations.map((item) => withRelationshipSide(item, null)),
+                purchaseOrders: purchaseOrders.map((item) => withRelationshipSide(item, null)),
+                invoices: invoices.map((item) => withRelationshipSide(item, null)),
+                payments: cyclePayments,
+                customer: customerDocuments,
+                distributor: distributorDocuments,
+              },
             };
           })
         );

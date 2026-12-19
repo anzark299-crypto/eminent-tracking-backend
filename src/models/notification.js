@@ -75,6 +75,14 @@ const notificationSchema = new mongoose.Schema(
           type: Boolean,
           default: false,
         },
+        pinned: {
+          type: Boolean,
+          default: false,
+        },
+        dismissedAt: {
+          type: Date,
+          default: null,
+        },
       },
     ],
 
@@ -128,6 +136,18 @@ const notificationSchema = new mongoose.Schema(
     installmentId: {
       type: mongoose.Schema.Types.ObjectId,
       default: null,
+    },
+
+    // Optional traceability for notification overview/history.
+    sourceModule: { type: String, default: "system", trim: true },
+    entityType: { type: String, default: null, trim: true },
+    entityId: { type: mongoose.Schema.Types.ObjectId, default: null },
+    delivery: {
+      inApp: { type: String, enum: ["pending", "created", "failed"], default: "created" },
+      push: { type: String, enum: ["not_configured", "pending", "sent", "failed"], default: "not_configured" },
+      email: { type: String, enum: ["not_configured", "pending", "sent", "failed"], default: "not_configured" },
+      lastAttemptAt: { type: Date, default: null },
+      lastError: { type: String, default: null },
     },
   },
   {

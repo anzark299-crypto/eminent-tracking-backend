@@ -43,6 +43,16 @@ const userSchema = new mongoose.Schema(
       default: [],
       select: false,
     },
+
+    notificationPreferences: {
+      dailyRemindersEnabled: { type: Boolean, default: true },
+      dailyReminderTime: { type: String, default: "09:00" },
+      categories: {
+        type: [String],
+        default: ["customer_service", "distributor_service", "payment", "purchase_order", "inventory", "quotation", "import", "tally"],
+      },
+    },
+
     // Firebase Cloud Messaging tokens
     fcmTokens: {
       type: [String],

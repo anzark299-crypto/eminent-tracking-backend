@@ -1,5 +1,7 @@
 const mongoose = require('mongoose');
 const Quotation = require("../models/quotation");
+const Customer = require("../models/customer");
+const Distributor = require("../models/distributor");
 const ServiceCycle = require("../models/serviceCycle");
 const ServiceAgreement = require("../models/serviceAgreement");
 const CustomerService = require("../models/customerService");
@@ -7,6 +9,7 @@ const DistributorService = require("../models/distributorService");
 const QuotationHistory = require("../models/quotationHistory");
 const cloudinary = require("../config/cloudinary");
 const streamifier = require("streamifier");
+const { parseDateOnly } = require("../utils/dateOnly");
 
 // =====================================================
 // CREATE QUOTATION
@@ -26,6 +29,14 @@ const createQuotation = async (req, res) => {
       amount,
       notes,
       status,
+      subject,
+      recipientAddress,
+      introduction,
+      salutation,
+      version,
+      taxPercent,
+      items,
+      termsAndConditions,
     } = req.body;
 
     // =====================================================
@@ -198,6 +209,41 @@ const createQuotation = async (req, res) => {
       });
     }
 
+    const parsedQuotationDate = parseDateOnly(quotationDate);
+    const parsedProvidedDate = providedDate ? parseDateOnly(providedDate) : null;
+    if (!parsedQuotationDate || (providedDate && !parsedProvidedDate)) {
+      return res.status(400).json({ message: "Invalid quotation date" });
+    }
+
+    // =====================================================
+    // AUTO-FILL TEMPLATE DETAILS FROM THE LINKED PARTY/SERVICE
+    // =====================================================
+
+    const partyRecord = customer
+      ? await Customer.findById(customer).select("companyName address city state pincode")
+      : await Distributor.findById(distributor).select("companyName address city state pincode");
+
+    if (!partyRecord) {
+      return res.status(404).json({ message: "Selected customer or distributor was not found" });
+    }
+
+    const addressParts = [partyRecord.address, partyRecord.city, partyRecord.state, partyRecord.pincode]
+      .map((value) => String(value || "").trim())
+      .filter((value, index, values) => value && values.findIndex((candidate) => candidate.toLowerCase() === value.toLowerCase()) === index);
+    const resolvedRecipientAddress = recipientAddress || addressParts.join("\n");
+
+    let resolvedServiceName = "Service";
+    if (customerService) {
+      const assignment = await CustomerService.findById(customerService).populate("service", "name");
+      resolvedServiceName = assignment?.service?.name || resolvedServiceName;
+    } else if (distributorService) {
+      const assignment = await DistributorService.findById(distributorService).populate("service", "name");
+      resolvedServiceName = assignment?.service?.name || resolvedServiceName;
+    }
+
+    const resolvedSubject = subject || `Quotation for ${resolvedServiceName}`;
+    const resolvedIntroduction = introduction || "With reference to the discussion, we had and as per the Audit report we are sharing you the quotation for Redhat Linux Standard Edition and of HA License required for ECM project.";
+
     // =====================================================
     // CREATE QUOTATION
     // =====================================================
@@ -210,9 +256,24 @@ const createQuotation = async (req, res) => {
       serviceCycle: validatedServiceCycle ? validatedServiceCycle._id : null,
 
       quotationNumber,
-      quotationDate,
-      providedDate: providedDate || null,
+      quotationDate: parsedQuotationDate,
+      providedDate: parsedProvidedDate,
       amount,
+      subject: resolvedSubject,
+      recipientAddress: resolvedRecipientAddress,
+      introduction: resolvedIntroduction,
+      salutation: String(salutation || "Dear Sir,").trim() || "Dear Sir,",
+      version: version || "0.1",
+      taxPercent: taxPercent === undefined ? 18 : Number(taxPercent),
+      items: Array.isArray(items) ? items.map((item) => ({
+        sku: String(item.sku || "").trim(),
+        description: String(item.description || "").trim(),
+        quantity: Number(item.quantity),
+        terms: String(item.terms || "").trim(),
+        unitPrice: Number(item.unitPrice),
+        totalPrice: Number(item.totalPrice),
+      })) : [],
+      termsAndConditions: termsAndConditions || {},
       notes: notes || "",
       status: status || "draft",
     });
@@ -543,6 +604,14 @@ const updateQuotation = async (req, res) => {
       status,
       customerService,
       distributorService,
+      subject,
+      recipientAddress,
+      introduction,
+      salutation,
+      version,
+      taxPercent,
+      items,
+      termsAndConditions,
     } = req.body;
 
     const hasCustomerService = Object.prototype.hasOwnProperty.call(req.body, "customerService");
@@ -611,12 +680,19 @@ const updateQuotation = async (req, res) => {
     }
 
     if (quotationDate !== undefined) {
-      quotation.quotationDate = quotationDate;
+      const parsedQuotationDate = parseDateOnly(quotationDate);
+      if (!parsedQuotationDate) {
+        return res.status(400).json({ message: "Invalid quotation date" });
+      }
+      quotation.quotationDate = parsedQuotationDate;
     }
 
     if (providedDate !== undefined) {
-      quotation.providedDate =
-        providedDate || null;
+      const parsedProvidedDate = providedDate ? parseDateOnly(providedDate) : null;
+      if (providedDate && !parsedProvidedDate) {
+        return res.status(400).json({ message: "Invalid provided date" });
+      }
+      quotation.providedDate = parsedProvidedDate;
     }
 
     if (amount !== undefined) {
@@ -627,9 +703,15 @@ const updateQuotation = async (req, res) => {
       quotation.notes = notes || "";
     }
 
-    if (status !== undefined) {
-      quotation.status = status;
-    }
+    if (status !== undefined) quotation.status = status;
+    if (subject !== undefined) quotation.subject = subject;
+    if (recipientAddress !== undefined) quotation.recipientAddress = recipientAddress;
+    if (introduction !== undefined) quotation.introduction = introduction;
+    if (salutation !== undefined) quotation.salutation = String(salutation || "").trim() || "Dear Sir,";
+    if (version !== undefined) quotation.version = version;
+    if (taxPercent !== undefined) quotation.taxPercent = Number(taxPercent);
+    if (Array.isArray(items)) quotation.items = items;
+    if (termsAndConditions !== undefined) quotation.termsAndConditions = termsAndConditions;
 
     // =====================================================
     // SAVE

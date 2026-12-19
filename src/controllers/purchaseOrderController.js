@@ -9,6 +9,7 @@ const DistributorService = require("../models/distributorService");
 const cloudinary = require("../config/cloudinary");
 const streamifier = require("streamifier");
 const Activity = require("../models/activity");
+const { parseDateOnly } = require("../utils/dateOnly");
 
 // =====================================================
 // CREATE PURCHASE ORDER
@@ -346,6 +347,12 @@ const createPurchaseOrder = async (req, res) => {
       });
     }
 
+    const parsedPoDate = parseDateOnly(poDate);
+    const parsedOurPoDate = ourPoDate ? parseDateOnly(ourPoDate) : null;
+    if (!parsedPoDate || (ourPoDate && !parsedOurPoDate)) {
+      return res.status(400).json({ message: "Invalid purchase order date" });
+    }
+
     // CREATE PO
     const purchaseOrder = await PurchaseOrder.create({
       customer: customer || null,
@@ -358,10 +365,10 @@ const createPurchaseOrder = async (req, res) => {
       quotation: validatedQuotation ? validatedQuotation._id : null,
 
       poNumber,
-      poDate,
+      poDate: parsedPoDate,
       poIssuedTo,
       ourPoNumber,
-      ourPoDate: ourPoDate || null,
+      ourPoDate: parsedOurPoDate,
       amount,
       notes,
     });
@@ -912,7 +919,11 @@ const updatePurchaseOrder = async (req, res) => {
     }
 
     if (poDate !== undefined) {
-      purchaseOrder.poDate = poDate;
+      const parsedPoDate = parseDateOnly(poDate);
+      if (!parsedPoDate) {
+        return res.status(400).json({ message: "Invalid purchase order date" });
+      }
+      purchaseOrder.poDate = parsedPoDate;
     }
 
     if (poIssuedTo !== undefined) {
@@ -924,7 +935,11 @@ const updatePurchaseOrder = async (req, res) => {
     }
 
     if (ourPoDate !== undefined) {
-      purchaseOrder.ourPoDate = ourPoDate || null;
+      const parsedOurPoDate = ourPoDate ? parseDateOnly(ourPoDate) : null;
+      if (ourPoDate && !parsedOurPoDate) {
+        return res.status(400).json({ message: "Invalid internal PO date" });
+      }
+      purchaseOrder.ourPoDate = parsedOurPoDate;
     }
 
     if (amount !== undefined) {

@@ -27,6 +27,8 @@ const serviceInventoryRoutes = require("./src/routes/serviceInventoryRoutes");
 const purchaseOrderRoutes = require("./src/routes/purchaseOrderRoutes");
 const invoiceRoutes = require("./src/routes/invoiceRoutes");
 const activityRoutes = require("./src/routes/activityRoutes");
+const analyticsRoutes = require("./src/routes/analyticsRoutes");
+const excelImportRoutes = require("./src/routes/excelImportRoutes");
 
 // ==========================
 // SERVICES
@@ -34,6 +36,7 @@ const activityRoutes = require("./src/routes/activityRoutes");
 
 const {
   checkServiceExpiryNotifications,
+  syncServiceExpiryStatuses,
 } = require("./src/services/serviceExpiryChecker");
 
 // ==========================
@@ -113,6 +116,8 @@ app.use("/api/service-inventory", serviceInventoryRoutes);
 
 
 app.use("/api/activities", activityRoutes);
+app.use("/api/analytics", analyticsRoutes);
+app.use("/api/excel-imports", excelImportRoutes);
 
 // ==========================
 // ROOT ROUTE
@@ -133,23 +138,44 @@ const startServer = async () => {
     // Connect to MongoDB
     await connectDatabase();
 
-    // Notifications are disabled by default.
-    // Set ENABLE_EXPIRY_NOTIFICATIONS=true to enable them.
+    if (process.env.ENABLE_EXPIRY_STATUS_SYNC !== "false") {
+      // Status calculation is business logic and must run even when notifications
+      // are disabled. End dates remain valid through the complete IST calendar day.
+      try {
+        await syncServiceExpiryStatuses();
+      } catch (statusError) {
+        console.error("Initial service expiry status sync failed:", statusError.message);
+      }
+
+      cron.schedule(
+        "5 0 * * *",
+        async () => {
+          console.log("Running daily IST service expiry status sync...");
+          try {
+            await syncServiceExpiryStatuses();
+          } catch (statusError) {
+            console.error("Scheduled service expiry status sync failed:", statusError.message);
+          }
+        },
+        { timezone: "Asia/Kolkata" }
+      );
+    } else {
+      console.log("Service expiry status synchronization is disabled.");
+    }
+
+    // Notification delivery remains opt-in and is independent of status sync.
     if (process.env.ENABLE_EXPIRY_NOTIFICATIONS === "true") {
       await checkServiceExpiryNotifications();
-
       cron.schedule(
         "0 9 * * *",
         async () => {
-          console.log("Running scheduled service expiry check...");
+          console.log("Running scheduled service expiry notification check...");
           await checkServiceExpiryNotifications();
         },
-        {
-          timezone: "Asia/Kolkata",
-        }
+        { timezone: "Asia/Kolkata" }
       );
     } else {
-      console.log("Service expiry notifications are disabled.");
+      console.log("Service expiry notifications are disabled; status synchronization remains enabled.");
     }
 
     // Start server

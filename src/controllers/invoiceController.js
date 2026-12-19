@@ -12,7 +12,10 @@ const cloudinary = require("../config/cloudinary");
 const streamifier = require("streamifier");
 
 const Activity = require("../models/activity");
+const Payment = require("../models/payment");
+const TallyTransaction = require("../models/tallyTransaction");
 
+const { parseDateOnly } = require("../utils/dateOnly");
 // ==========================================================
 // CREATE INVOICE
 // ==========================================================
@@ -69,6 +72,11 @@ const createInvoice = async (req, res) => {
       return res.status(400).json({
         message: "Invoice date is required",
       });
+    }
+
+    const parsedInvoiceDate = parseDateOnly(invoiceDate);
+    if (!parsedInvoiceDate) {
+      return res.status(400).json({ message: "Invalid invoice date" });
     }
 
     if (
@@ -381,9 +389,9 @@ const createInvoice = async (req, res) => {
 
     if (finalStatus === "paid" && paymentDate) {
       const parsedPaymentDate =
-        new Date(paymentDate);
+        parseDateOnly(paymentDate);
 
-      if (isNaN(parsedPaymentDate.getTime())) {
+      if (!parsedPaymentDate) {
         return res.status(400).json({
           message: "Invalid payment date",
         });
@@ -397,9 +405,9 @@ const createInvoice = async (req, res) => {
 
     if (dueDate) {
       const parsedDueDate =
-        new Date(dueDate);
+        parseDateOnly(dueDate);
 
-      if (isNaN(parsedDueDate.getTime())) {
+      if (!parsedDueDate) {
         return res.status(400).json({
           message: "Invalid due date",
         });
@@ -535,7 +543,7 @@ const createInvoice = async (req, res) => {
       invoiceGroupId: finalInvoiceGroupId,
 
       invoiceNumber,
-      invoiceDate,
+      invoiceDate: parsedInvoiceDate,
       amount,
 
       status: finalStatus,
@@ -1407,8 +1415,11 @@ const updateInvoice = async (req, res) => {
     }
 
     if (invoiceDate !== undefined) {
-      invoice.invoiceDate =
-        invoiceDate;
+      const parsedInvoiceDate = parseDateOnly(invoiceDate);
+      if (!parsedInvoiceDate) {
+        return res.status(400).json({ message: "Invalid invoice date" });
+      }
+      invoice.invoiceDate = parsedInvoiceDate;
     }
 
     if (amount !== undefined) {
@@ -1453,13 +1464,9 @@ const updateInvoice = async (req, res) => {
           invoice.paymentDate = null;
         } else if (paymentDate) {
           const parsedPaymentDate =
-            new Date(paymentDate);
+            parseDateOnly(paymentDate);
 
-          if (
-            isNaN(
-              parsedPaymentDate.getTime()
-            )
-          ) {
+          if (!parsedPaymentDate) {
             return res.status(400).json({
               message:
                 "Invalid payment date",
@@ -1480,13 +1487,9 @@ const updateInvoice = async (req, res) => {
         invoice.paymentDate = null;
       } else {
         const parsedPaymentDate =
-          new Date(paymentDate);
+          parseDateOnly(paymentDate);
 
-        if (
-          isNaN(
-            parsedPaymentDate.getTime()
-          )
-        ) {
+        if (!parsedPaymentDate) {
           return res.status(400).json({
             message:
               "Invalid payment date",
@@ -1516,11 +1519,9 @@ const updateInvoice = async (req, res) => {
         invoice.dueDate = null;
       } else {
         const parsedDueDate =
-          new Date(dueDate);
+          parseDateOnly(dueDate);
 
-        if (
-          isNaN(parsedDueDate.getTime())
-        ) {
+        if (!parsedDueDate) {
           return res.status(400).json({
             message:
               "Invalid due date",
@@ -1725,10 +1726,7 @@ const updateInvoice = async (req, res) => {
 
 const deleteInvoice = async (req, res) => {
   try {
-    const invoice =
-      await Invoice.findById(
-        req.params.id
-      );
+    const invoice = await Invoice.findById(req.params.id);
 
     if (!invoice) {
       return res.status(404).json({
@@ -1742,6 +1740,30 @@ const deleteInvoice = async (req, res) => {
       });
     }
 
+    const id = invoice._id;
+
+    const checks = await Promise.all([
+      Payment.exists({ invoice: id }),
+      Activity.exists({ invoice: id }),
+      DistributorService.exists({ "installments.invoiceId": id }),
+      TallyTransaction.exists({ invoice: id }),
+    ]);
+
+    const dependencies = [
+      "payment records",
+      "activity history",
+      "distributor installment history",
+      "Tally transactions",
+    ].filter((label, index) => checks[index]);
+
+    if (dependencies.length > 0) {
+      return res.status(409).json({
+        message: `Cannot delete this invoice because it has linked records: ${dependencies.join(", ")}.`,
+        dependencies,
+      });
+    }
+
+    // Delete the PDF only after all dependency checks pass.
     if (invoice.pdfPublicId) {
       try {
         await cloudinary.uploader.destroy(
@@ -1760,9 +1782,8 @@ const deleteInvoice = async (req, res) => {
 
     await invoice.deleteOne();
 
-    res.status(200).json({
-      message:
-        "Invoice deleted successfully",
+    return res.status(200).json({
+      message: "Invoice deleted successfully",
     });
   } catch (error) {
     console.error(
@@ -1770,7 +1791,7 @@ const deleteInvoice = async (req, res) => {
       error.message
     );
 
-    res.status(500).json({
+    return res.status(500).json({
       message: "Server error",
     });
   }

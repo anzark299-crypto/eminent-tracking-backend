@@ -8,6 +8,7 @@ const DistributorService = require("../models/distributorService");
 const CycleInventory = require("../models/cycleInventory");
 const Asset = require("../models/asset");
 const AssetHistory = require("../models/assetHistory");
+const { parseDateOnly } = require("../utils/dateOnly");
 
 const isValidId = (id) => mongoose.Types.ObjectId.isValid(id);
 
@@ -394,9 +395,9 @@ const saveCycleInventory = async (req, res) => {
         return null;
       }
 
-      const parsed = new Date(value);
+      const parsed = parseDateOnly(value);
 
-      if (Number.isNaN(parsed.getTime())) {
+      if (!parsed) {
         throw new Error(`Invalid date supplied for ${fieldName}.`);
       }
 

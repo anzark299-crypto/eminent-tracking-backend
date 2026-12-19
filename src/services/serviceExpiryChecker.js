@@ -4,6 +4,8 @@ const DistributorService = require("../models/distributorService");
 const Notification = require("../models/notification");
 const User = require("../models/user");
 const Activity = require("../models/activity");
+const ServiceCycle = require("../models/serviceCycle");
+const { getISTDateString, getISTTodayDateString, getCalendarDayDifference } = require("../utils/dateOnly");
 
 const {
   sendPushNotification,
@@ -17,37 +19,8 @@ const {
 // GET DATE AS YYYY-MM-DD IN IST
 // ==========================================================
 
-const getISTDateString = (date) => {
-  if (!date) {
-    return null;
-  }
-
-  const parsedDate = new Date(date);
-
-  if (Number.isNaN(parsedDate.getTime())) {
-    return null;
-  }
-
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Kolkata",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(parsedDate);
-};
-
-// ==========================================================
-// CALCULATE CALENDAR DAYS
-// ==========================================================
-
-const getDaysDifference = (startDate, endDate) => {
-  const start = new Date(`${startDate}T00:00:00Z`);
-  const end = new Date(`${endDate}T00:00:00Z`);
-
-  return Math.round(
-    (end - start) / (1000 * 60 * 60 * 24)
-  );
-};
+const getDaysDifference = (startDate, endDate) =>
+  getCalendarDayDifference(startDate, endDate);
 
 // ==========================================================
 // SEND DISTRIBUTOR EMAIL
@@ -109,7 +82,7 @@ const checkCustomerServices = async (
 ) => {
   const customerServices =
     await CustomerService.find({
-      status: "active",
+      status: { $in: ["active", "expired"] },
     })
       .populate(
         "customer",
@@ -299,7 +272,7 @@ const checkCustomerServices = async (
     // SERVICE EXPIRED
     // ======================================================
 
-    if (daysRemaining <= 0) {
+    if (daysRemaining < 0) {
       customerService.status = "expired";
 
       await customerService.save();
@@ -460,7 +433,7 @@ const checkDistributorServiceExpiry = async (
 ) => {
   const distributorServices =
     await DistributorService.find({
-      status: "active",
+      status: { $in: ["active", "expired"] },
     })
       .populate(
         "distributor",
@@ -641,7 +614,7 @@ if (!endDate) {
     // SERVICE EXPIRED
     // ======================================================
 
-    if (daysRemaining <= 0) {
+    if (daysRemaining < 0) {
       distributorService.status =
         "expired";
 
@@ -1269,6 +1242,60 @@ const daysUntilDue = getDaysDifference(
 };
 
 // ==========================================================
+// STATUS SYNCHRONIZATION (independent of notification settings)
+// ==========================================================
+
+const syncServiceExpiryStatuses = async () => {
+  const today = getISTTodayDateString();
+  if (!today) throw new Error("Unable to determine today's IST calendar date.");
+
+  const [customerServices, distributorServices, activeCycles] = await Promise.all([
+    CustomerService.find({ status: { $in: ["active", "expired"] } }),
+    DistributorService.find({ status: { $in: ["active", "expired"] } }),
+    ServiceCycle.find({ status: { $in: ["active", "expired"] } }),
+  ]);
+
+  let updated = 0;
+  for (const item of customerServices) {
+    const endDay = getISTDateString(item.endDate);
+    if (!endDay) continue;
+    const nextStatus = endDay < today ? "expired" : "active";
+    if (item.status !== nextStatus) {
+      item.status = nextStatus;
+      await item.save();
+      updated += 1;
+    }
+  }
+
+  for (const item of distributorServices) {
+    const endDay = getISTDateString(item.serviceEndDate);
+    if (!endDay) continue;
+    const nextStatus = endDay < today ? "expired" : "active";
+    if (item.status !== nextStatus) {
+      item.status = nextStatus;
+      await item.save();
+      updated += 1;
+    }
+  }
+
+  // Draft and cancelled cycles are intentionally excluded. Only an activated
+  // cycle can age into expired; warranty/coverage dates never change asset status.
+  for (const item of activeCycles) {
+    const endDay = getISTDateString(item.endDate);
+    if (!endDay) continue;
+    const nextStatus = endDay < today ? "expired" : "active";
+    if (item.status !== nextStatus) {
+      item.status = nextStatus;
+      await item.save();
+      updated += 1;
+    }
+  }
+
+  console.log(`Service expiry status sync completed for IST ${today}; ${updated} record(s) updated.`);
+  return { today, updated };
+};
+
+// ==========================================================
 // MAIN CHECKER
 // ==========================================================
 
@@ -1309,10 +1336,7 @@ const checkServiceExpiryNotifications =
       // TODAY IN IST
       // ====================================================
 
-      const today =
-        getISTDateString(
-          new Date()
-        );
+      const today = getISTTodayDateString();
 
       console.log(
         `Today's date: ${today}`
@@ -1365,4 +1389,5 @@ const checkServiceExpiryNotifications =
 
 module.exports = {
   checkServiceExpiryNotifications,
+  syncServiceExpiryStatuses,
 };

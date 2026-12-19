@@ -3,9 +3,21 @@ const Distributor = require("../models/distributor");
 const Customer = require("../models/customer");
 const CustomerService = require("../models/customerService");
 const Service = require("../models/service");
+const ServiceCycle = require("../models/serviceCycle");
 const cloudinary = require("../config/cloudinary");
 const streamifier = require("streamifier");
 const Activity = require("../models/activity");
+const CycleInventory = require("../models/cycleInventory");
+const Invoice = require("../models/invoice");
+const PurchaseOrder = require("../models/purchaseOrder");
+const Quotation = require("../models/quotation");
+const TallyTransaction = require("../models/tallyTransaction");
+const { parseDateOnly, deriveServiceStatus, getISTDateString } = require("../utils/dateOnly");
+const { ensureInitialCyclesForAssignment } = require("../services/serviceCycleProvisioningService");
+
+const getLatestDistributorCycle = async (assignmentId) => ServiceCycle.findOne({ distributorService: assignmentId })
+  .sort({ cycleNumber: -1, createdAt: -1 })
+  .lean();
 
 const resolveCounterpartCustomerServiceId = async (distributorService) => {
   const customerId =
@@ -169,36 +181,28 @@ const generateInstallments = ({
 const refreshInstallmentStatuses = (
   installments = []
 ) => {
-  const now = new Date();
+  const today = getISTDateString(new Date());
 
-  if (!Array.isArray(installments)) {
-    return [];
-  }
+  if (!Array.isArray(installments)) return [];
 
   return installments.map((installment) => {
     // Already paid → never overwrite
-    if (installment.status === "paid") {
-      return installment;
-    }
+    if (installment.status === "paid") return installment;
 
     if (!installment.dueDate) {
       installment.status = "upcoming";
       return installment;
     }
 
-    const dueDate =
-      new Date(installment.dueDate);
-
-    if (isNaN(dueDate.getTime())) {
+    const dueDay = getISTDateString(installment.dueDate);
+    if (!dueDay || !today) {
       installment.status = "upcoming";
       return installment;
     }
 
-    if (dueDate < now) {
+    if (dueDay < today) {
       installment.status = "overdue";
-    } else if (
-      dueDate.getTime() <= now.getTime()
-    ) {
+    } else if (dueDay === today) {
       installment.status = "due";
     } else {
       installment.status = "upcoming";
@@ -305,34 +309,28 @@ const createDistributorService = async (
     // ========================================================
 
     const parsedPurchaseDate =
-      new Date(purchaseDate);
+      parseDateOnly(purchaseDate);
 
     const parsedStartDate =
-      new Date(serviceStartDate);
+      parseDateOnly(serviceStartDate);
 
     const parsedEndDate =
-      new Date(serviceEndDate);
+      parseDateOnly(serviceEndDate);
 
-    if (
-      isNaN(parsedPurchaseDate.getTime())
-    ) {
+    if (!parsedPurchaseDate) {
       return res.status(400).json({
         message: "Invalid purchase date",
       });
     }
 
-    if (
-      isNaN(parsedStartDate.getTime())
-    ) {
+    if (!parsedStartDate) {
       return res.status(400).json({
         message:
           "Invalid service start date",
       });
     }
 
-    if (
-      isNaN(parsedEndDate.getTime())
-    ) {
+    if (!parsedEndDate) {
       return res.status(400).json({
         message:
           "Invalid service end date",
@@ -340,7 +338,7 @@ const createDistributorService = async (
     }
 
     if (
-      parsedEndDate < parsedStartDate
+      parsedEndDate <= parsedStartDate
     ) {
       return res.status(400).json({
         message:
@@ -434,13 +432,9 @@ const createDistributorService = async (
       }
 
       parsedFirstPaymentDueDate =
-        new Date(firstPaymentDueDate);
+        parseDateOnly(firstPaymentDueDate);
 
-      if (
-        isNaN(
-          parsedFirstPaymentDueDate.getTime()
-        )
-      ) {
+      if (!parsedFirstPaymentDueDate) {
         return res.status(400).json({
           message:
             "Invalid first payment due date",
@@ -581,7 +575,7 @@ const createDistributorService = async (
         installments,
 
         status:
-          status || "active",
+          deriveServiceStatus(parsedEndDate, null, status),
 
         notes:
           notes || null,
@@ -624,6 +618,19 @@ const createDistributorService = async (
       console.error("Customer-service reverse sync warning:", syncError.message);
     }
 
+    // Create the initial service cycle on the server so manual entry and
+    // integrations using this endpoint follow the same idempotent path.
+    let cycleProvisioning = null;
+    try {
+      cycleProvisioning = await ensureInitialCyclesForAssignment({
+        serviceType: "distributor",
+        assignmentId: distributorService._id,
+      });
+    } catch (cycleError) {
+      console.error("Initial distributor cycle provisioning warning:", cycleError.message);
+      cycleProvisioning = { created: false, warning: cycleError.message };
+    }
+
     // ========================================================
     // POPULATE
     // ========================================================
@@ -658,6 +665,7 @@ console.log("🔥 AFTER ACTIVITY CREATE");
         "Distributor service created successfully",
 
       distributorService,
+      cycleProvisioning,
     });
   } catch (error) {
     console.error(
@@ -715,6 +723,7 @@ const getDistributorServices = async (
             await resolveCounterpartCustomerServiceId(
               distributorService
             );
+          serviceObject.currentCycle = await getLatestDistributorCycle(distributorService._id);
 
           return serviceObject;
         }
@@ -786,6 +795,7 @@ const getDistributorServiceById =
         await resolveCounterpartCustomerServiceId(
           distributorService
         );
+      serviceObject.currentCycle = await getLatestDistributorCycle(distributorService._id);
 
       return res.status(200).json({
         distributorService:
@@ -966,11 +976,9 @@ const updateDistributorService =
         purchaseDate !== undefined
       ) {
         const parsed =
-          new Date(purchaseDate);
+          parseDateOnly(purchaseDate);
 
-        if (
-          isNaN(parsed.getTime())
-        ) {
+        if (!parsed) {
           return res.status(400).json({
             message:
               "Invalid purchase date",
@@ -986,13 +994,9 @@ const updateDistributorService =
         undefined
       ) {
         const parsed =
-          new Date(
-            serviceStartDate
-          );
+          parseDateOnly(serviceStartDate);
 
-        if (
-          isNaN(parsed.getTime())
-        ) {
+        if (!parsed) {
           return res.status(400).json({
             message:
               "Invalid service start date",
@@ -1008,13 +1012,9 @@ const updateDistributorService =
         undefined
       ) {
         const parsed =
-          new Date(
-            serviceEndDate
-          );
+          parseDateOnly(serviceEndDate);
 
-        if (
-          isNaN(parsed.getTime())
-        ) {
+        if (!parsed) {
           return res.status(400).json({
             message:
               "Invalid service end date",
@@ -1093,13 +1093,9 @@ const updateDistributorService =
             null;
         } else {
           const parsed =
-            new Date(
-              firstPaymentDueDate
-            );
+            parseDateOnly(firstPaymentDueDate);
 
-          if (
-            isNaN(parsed.getTime())
-          ) {
+          if (!parsed) {
             return res.status(400).json({
               message:
                 "Invalid first payment due date",
@@ -1235,9 +1231,8 @@ const updateDistributorService =
       // STATUS / NOTES
       // ======================================================
 
-      if (status !== undefined) {
-        distributorService.status =
-          status;
+      if (status !== undefined && !["active", "expired", "cancelled"].includes(status)) {
+        return res.status(400).json({ message: "Invalid distributor service status" });
       }
 
       if (notes !== undefined) {
@@ -1251,7 +1246,7 @@ const updateDistributorService =
 
       if (
         distributorService
-          .serviceEndDate <
+          .serviceEndDate <=
         distributorService
           .serviceStartDate
       ) {
@@ -1260,6 +1255,12 @@ const updateDistributorService =
             "Service end date cannot be before service start date",
         });
       }
+
+      distributorService.status = deriveServiceStatus(
+        distributorService.serviceEndDate,
+        distributorService.status,
+        status
+      );
 
       // ======================================================
       // REFRESH PAYMENT STATUS
@@ -1443,13 +1444,9 @@ const markInstallmentPaid = async (
     }
 
     const parsedPaymentDate =
-      new Date(paymentDate);
+      parseDateOnly(paymentDate);
 
-    if (
-      Number.isNaN(
-        parsedPaymentDate.getTime()
-      )
-    ) {
+    if (!parsedPaymentDate) {
       return res.status(400).json({
         message:
           "Invalid payment date",
@@ -1673,38 +1670,72 @@ await Activity.create({
 // DELETE DISTRIBUTOR SERVICE
 // ============================================================
 
-const deleteDistributorService =
-  async (req, res) => {
-    try {
-      const distributorService =
-        await DistributorService.findById(
-          req.params.id
-        );
+const deleteDistributorService = async (req, res) => {
+  try {
+    const distributorService = await DistributorService.findById(req.params.id);
 
-      if (!distributorService) {
-        return res.status(404).json({
-          message:
-            "Distributor service not found",
-        });
-      }
-
-      await distributorService.deleteOne();
-
-      res.status(200).json({
-        message:
-          "Distributor service deleted successfully",
-      });
-    } catch (error) {
-      console.error(
-        "Delete distributor service error:",
-        error.message
-      );
-
-      res.status(500).json({
-        message: "Server error",
+    if (!distributorService) {
+      return res.status(404).json({
+        message: "Distributor service not found",
       });
     }
-  };
+
+    if (distributorService.tallyLinkedAutomatically === true) {
+      return res.status(409).json({
+        message: "Tally-linked services cannot be deleted here.",
+      });
+    }
+
+    const id = distributorService._id;
+
+    const checks = await Promise.all([
+      Activity.exists({ distributorService: id }),
+      CycleInventory.exists({ distributorService: id }),
+      Invoice.exists({ distributorService: id }),
+      PurchaseOrder.exists({ distributorService: id }),
+      Quotation.exists({ distributorService: id }),
+      ServiceCycle.exists({ distributorService: id }),
+      TallyTransaction.exists({ distributorService: id }),
+    ]);
+
+    const dependencies = [
+      "activity history",
+      "cycle inventory",
+      "invoices",
+      "purchase orders",
+      "quotations",
+      "service cycles",
+      "Tally transactions",
+    ].filter((label, index) => checks[index]);
+
+    const hasInstallmentHistory =
+      Array.isArray(distributorService.installments) &&
+      distributorService.installments.length > 0;
+
+    const hasInstallmentPlan =
+      distributorService.paymentType === "installment";
+
+    if (hasInstallmentHistory || hasInstallmentPlan) {
+      dependencies.push("installment/payment-plan history");
+    }
+
+    if (dependencies.length > 0) {
+      return res.status(409).json({
+        message: `Cannot delete this distributor service because it has linked records: ${dependencies.join(", ")}.`,
+        dependencies,
+      });
+    }
+
+    await distributorService.deleteOne();
+
+    return res.status(200).json({
+      message: "Distributor service deleted successfully",
+    });
+  } catch (error) {
+    console.error("Delete distributor service error:", error.message);
+    return res.status(500).json({ message: "Server error" });
+  }
+};
 
 // ============================================================
 // EXPORTS

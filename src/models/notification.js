@@ -34,6 +34,7 @@ const notificationSchema = new mongoose.Schema(
         "service_expired",
         "payment_due",
         "payment_overdue",
+        "inventory_warranty",
         "invoice",
         "purchase_order",
         "general",

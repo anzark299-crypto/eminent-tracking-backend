@@ -3,6 +3,9 @@ const Payment = require("../models/payment");
 const Invoice = require("../models/invoice");
 const PurchaseOrder = require("../models/purchaseOrder");
 const TallyOutstanding = require("../models/tallyOutstanding");
+const CustomerService = require("../models/customerService");
+const DistributorService = require("../models/distributorService");
+const { ensureInitialCyclesForAssignment } = require("./serviceCycleProvisioningService");
 
 function clean(value) {
   return value === null || value === undefined ? "" : String(value).trim();
@@ -638,8 +641,33 @@ const invoices = await Invoice.find({});
   // guesses.
   // ==========================================================
 
+  // Tally-imported service assignments (if produced by the assignment import
+  // pipeline) receive their first cycle from their own stored service dates.
+  // Voucher dates are deliberately never used to invent a contract period.
+  const tallyCustomerAssignments = await CustomerService.find({ tallyLinkedAutomatically: true }).select("_id");
+  const tallyDistributorAssignments = await DistributorService.find({ tallyLinkedAutomatically: true }).select("_id");
+  const tallyAssignments = [
+    ...tallyCustomerAssignments.map((item) => ({ type: "customer", id: item._id })),
+    ...tallyDistributorAssignments.map((item) => ({ type: "distributor", id: item._id })),
+  ];
+  let tallyCyclesEnsured = 0;
+  let tallyCycleWarnings = 0;
+  for (const assignment of tallyAssignments) {
+    try {
+      const result = await ensureInitialCyclesForAssignment({
+        serviceType: assignment.type,
+        assignmentId: assignment.id,
+      });
+      if (result?.cycle) tallyCyclesEnsured += 1;
+    } catch (error) {
+      tallyCycleWarnings += 1;
+      console.error("Tally assignment initial-cycle warning:", String(assignment.id), error.message);
+    }
+  }
+
   return {
     materialized,
+    tallyCycles: { assignmentsChecked: tallyAssignments.length, cyclesEnsured: tallyCyclesEnsured, warnings: tallyCycleWarnings },
     transactions: { total: transactions.length, linked, ambiguous, unlinked },
     payments: { total: payments.length, linked: paymentsLinked, unlinked: paymentsUnlinked },
   };

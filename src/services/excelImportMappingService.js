@@ -1,4 +1,4 @@
-const SOFTWARE_PATTERN = /\b(license|licence|subscription|software|suse|was|mq|rhel|windows|operating system)\b/i;
+﻿const SOFTWARE_PATTERN = /\b(license|licence|subscription|software|suse|was|mq|rhel|windows|operating system)\b/i;
 const EMPTY_VALUES = new Set(["", "-", "?", "N/A", "NA", "NULL"]);
 
 function clean(value) {
@@ -520,7 +520,7 @@ async function attachExistingRecordMatches(mapping) {
     group.requiresManualMatch = Boolean(requiresReview);
 
     if (requiresReview) {
-      addReviewIssue(
+      addReviewIssue( 
         mapping,
         "manual_match_required",
         "One or more records need manual ownership or duplicate-match review. No automatic link will be made.",
@@ -593,3 +593,15 @@ async function attachExistingRecordMatches(mapping) {
   return mapping;
 }
 module.exports = { mapWorkbookForImport, parseAmount, attachExistingRecordMatches };
+
+
+
+
+
+
+
+
+
+
+
+

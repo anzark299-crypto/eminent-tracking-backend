@@ -222,6 +222,12 @@ const getCycleInventory = async (req, res) => {
           .populate("createdFromInventory")
           .lean()
       : null;
+    const history = inventory
+      ? await AssetHistory.find({ cycleInventory: inventory._id })
+          .sort({ effectiveAt: -1, createdAt: -1 })
+          .populate("asset", "name assetTag serialNumber")
+          .lean()
+      : [];
 
     return res.status(200).json({
       message: "Cycle inventory retrieved successfully.",
@@ -229,6 +235,7 @@ const getCycleInventory = async (req, res) => {
       counterpartCycle: context.counterpartCycle,
       service: context.masterService,
       inventory: inventory || null,
+      history,
     });
   } catch (error) {
     console.error("Get cycle inventory error:", error);
@@ -278,16 +285,36 @@ const saveCycleInventory = async (req, res) => {
 
     const currentInventory = currentLookup.inventory;
 
-    // Inventory can only be created or edited while the cycle is draft.
-    if (cycle.status !== "draft") {
+    // Only the latest cycle in each agreement is editable. This remains true
+    // even when an early renewal leaves the previous cycle's status as active.
+    const latestCycle = await ServiceCycle.findOne({ agreement: cycle.agreement })
+      .sort({ cycleNumber: -1 });
+    if (!latestCycle || !sameId(latestCycle._id, cycle._id)) {
       return res.status(409).json({
-        message: "Inventory can only be created or edited while the cycle is in draft status.",
+        message: "Previous cycle inventory is read-only. Select the latest cycle to make changes.",
+      });
+    }
+    if (counterpartCycle) {
+      const latestCounterpartCycle = await ServiceCycle.findOne({ agreement: counterpartCycle.agreement })
+        .sort({ cycleNumber: -1 });
+      if (!latestCounterpartCycle || !sameId(latestCounterpartCycle._id, counterpartCycle._id)) {
+        return res.status(409).json({
+          message: "The paired previous cycle inventory is read-only. Select the latest paired cycle.",
+        });
+      }
+    }
+
+    // The current cycle may be draft or active. Previous/expired cycles remain
+    // immutable so every renewal retains its own inventory snapshot history.
+    if (!["draft", "active"].includes(cycle.status)) {
+      return res.status(409).json({
+        message: "Only the current draft or active cycle can be edited. Previous and expired cycles are read-only.",
       });
     }
 
-    if (counterpartCycle && counterpartCycle.status !== "draft") {
+    if (counterpartCycle && !["draft", "active"].includes(counterpartCycle.status)) {
       return res.status(409).json({
-        message: "Inventory cannot be created or edited because the paired cycle is not in draft status.",
+        message: "The paired current cycle is not editable because it is not draft or active.",
       });
     }
 

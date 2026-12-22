@@ -12,6 +12,7 @@ const Invoice = require("../models/invoice");
 const Payment = require("../models/payment");
 const CycleInventory = require("../models/cycleInventory");
 const { parseDateOnly } = require("../utils/dateOnly");
+const { ensureInitialCyclesForAssignment } = require("../services/serviceCycleProvisioningService");
 
 const isValidId = (id) => mongoose.Types.ObjectId.isValid(id);
 
@@ -460,6 +461,14 @@ const getServiceCyclesByAssignment = async (req, res) => {
 
     if (!assignment) {
       return res.status(404).json({ message: "Service assignment not found." });
+    }
+
+    // Backfill the initial cycle for older assignments and retry a previous
+    // provisioning warning. This is idempotent and uses assignment dates only.
+    try {
+      await ensureInitialCyclesForAssignment({ serviceType, assignmentId: assignment._id });
+    } catch (provisioningError) {
+      console.error("Initial cycle ensure warning:", provisioningError.message);
     }
 
     const cycleRecords = await ServiceCycle.find({

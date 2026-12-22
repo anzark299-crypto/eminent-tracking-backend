@@ -9,6 +9,12 @@ const transporter = nodemailer.createTransport({
 });
 
 const sendEmailNotification = async (users, subject, message) => {
+  // Notification email delivery is deliberately disabled until explicitly enabled.
+  // Password-reset emails use the separate sendPasswordResetEmail function.
+  if (process.env.ENABLE_NOTIFICATION_EMAILS !== "true") {
+    console.log("Notification email skipped: ENABLE_NOTIFICATION_EMAILS is not true.");
+    return { skipped: true };
+  }
   try {
     const emailAddresses = users
       .map((user) => user.email)

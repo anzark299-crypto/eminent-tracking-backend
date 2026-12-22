@@ -2,6 +2,7 @@ const express = require("express");
 
 const {
   getMyNotifications,
+  getTodayBusinessEvents,
   getUnreadNotificationCount,
   markNotificationAsRead,
   markAllNotificationsAsRead,
@@ -48,6 +49,8 @@ router.get("/history", protect, getNotificationHistory);
 router.get("/preferences", protect, getNotificationPreferences);
 router.put("/preferences", protect, updateNotificationPreferences);
 router.put("/clear-all", protect, clearMyNotifications);
+
+router.get("/today", protect, getTodayBusinessEvents);
 
 // GET ALL MY NOTIFICATIONS
 // ==========================================

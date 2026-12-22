@@ -1,4 +1,4 @@
-require("dotenv").config();
+﻿require("dotenv").config();
 const quotationRoutes = require("./src/routes/quotationRoutes");
 const admin = require("./src/config/firebaseAdmin");
 const cron = require("node-cron");
@@ -139,30 +139,30 @@ const startServer = async () => {
     await connectDatabase();
 
     if (process.env.ENABLE_EXPIRY_STATUS_SYNC !== "false") {
-      // Status calculation is business logic and must run even when notifications
-      // are disabled. End dates remain valid through the complete IST calendar day.
-      try {
-        await syncServiceExpiryStatuses();
-      } catch (statusError) {
-        console.error("Initial service expiry status sync failed:", statusError.message);
-      }
+    // Status calculation is business logic and must run even when notifications
+    // are disabled. End dates remain valid through the complete IST calendar day.
+    try {
+      await syncServiceExpiryStatuses();
+    } catch (statusError) {
+      console.error("Initial service expiry status sync failed:", statusError.message);
+    }
 
-      cron.schedule(
-        "5 0 * * *",
-        async () => {
-          console.log("Running daily IST service expiry status sync...");
-          try {
-            await syncServiceExpiryStatuses();
-          } catch (statusError) {
-            console.error("Scheduled service expiry status sync failed:", statusError.message);
-          }
-        },
-        { timezone: "Asia/Kolkata" }
-      );
+    cron.schedule(
+      "5 0 * * *",
+      async () => {
+        console.log("Running daily IST service expiry status sync...");
+        try {
+          await syncServiceExpiryStatuses();
+        } catch (statusError) {
+          console.error("Scheduled service expiry status sync failed:", statusError.message);
+        }
+      },
+      { timezone: "Asia/Kolkata" }
+    );
+
     } else {
       console.log("Service expiry status synchronization is disabled.");
     }
-
     // Notification delivery remains opt-in and is independent of status sync.
     if (process.env.ENABLE_EXPIRY_NOTIFICATIONS === "true") {
       await checkServiceExpiryNotifications();
@@ -191,3 +191,4 @@ const startServer = async () => {
 };
 
 startServer();
+

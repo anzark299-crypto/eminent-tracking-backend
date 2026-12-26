@@ -1673,64 +1673,13 @@ await Activity.create({
 const deleteDistributorService = async (req, res) => {
   try {
     const distributorService = await DistributorService.findById(req.params.id);
-
     if (!distributorService) {
-      return res.status(404).json({
-        message: "Distributor service not found",
-      });
+      return res.status(404).json({ message: "Distributor service not found" });
     }
 
-    if (distributorService.tallyLinkedAutomatically === true) {
-      return res.status(409).json({
-        message: "Tally-linked services cannot be deleted here.",
-      });
-    }
-
-    const id = distributorService._id;
-
-    const checks = await Promise.all([
-      Activity.exists({ distributorService: id }),
-      CycleInventory.exists({ distributorService: id }),
-      Invoice.exists({ distributorService: id }),
-      PurchaseOrder.exists({ distributorService: id }),
-      Quotation.exists({ distributorService: id }),
-      ServiceCycle.exists({ distributorService: id }),
-      TallyTransaction.exists({ distributorService: id }),
-    ]);
-
-    const dependencies = [
-      "activity history",
-      "cycle inventory",
-      "invoices",
-      "purchase orders",
-      "quotations",
-      "service cycles",
-      "Tally transactions",
-    ].filter((label, index) => checks[index]);
-
-    const hasInstallmentHistory =
-      Array.isArray(distributorService.installments) &&
-      distributorService.installments.length > 0;
-
-    const hasInstallmentPlan =
-      distributorService.paymentType === "installment";
-
-    if (hasInstallmentHistory || hasInstallmentPlan) {
-      dependencies.push("installment/payment-plan history");
-    }
-
-    if (dependencies.length > 0) {
-      return res.status(409).json({
-        message: `Cannot delete this distributor service because it has linked records: ${dependencies.join(", ")}.`,
-        dependencies,
-      });
-    }
-
-    await distributorService.deleteOne();
-
-    return res.status(200).json({
-      message: "Distributor service deleted successfully",
-    });
+    // Delete only this assignment, regardless of Tally origin or linked records.
+    await DistributorService.deleteOne({ _id: distributorService._id });
+    return res.status(200).json({ message: "Distributor service deleted successfully" });
   } catch (error) {
     console.error("Delete distributor service error:", error.message);
     return res.status(500).json({ message: "Server error" });

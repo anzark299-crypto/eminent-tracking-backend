@@ -1727,73 +1727,24 @@ const updateInvoice = async (req, res) => {
 const deleteInvoice = async (req, res) => {
   try {
     const invoice = await Invoice.findById(req.params.id);
-
     if (!invoice) {
-      return res.status(404).json({
-        message: "Invoice not found",
-      });
+      return res.status(404).json({ message: "Invoice not found" });
     }
 
-    if (invoice.tallyLinkedAutomatically === true) {
-      return res.status(409).json({
-        message: "Tally-linked invoices are read-only. Update them in TallyPrime.",
-      });
-    }
-
-    const id = invoice._id;
-
-    const checks = await Promise.all([
-      Payment.exists({ invoice: id }),
-      Activity.exists({ invoice: id }),
-      DistributorService.exists({ "installments.invoiceId": id }),
-      TallyTransaction.exists({ invoice: id }),
-    ]);
-
-    const dependencies = [
-      "payment records",
-      "activity history",
-      "distributor installment history",
-      "Tally transactions",
-    ].filter((label, index) => checks[index]);
-
-    if (dependencies.length > 0) {
-      return res.status(409).json({
-        message: `Cannot delete this invoice because it has linked records: ${dependencies.join(", ")}.`,
-        dependencies,
-      });
-    }
-
-    // Delete the PDF only after all dependency checks pass.
+    // Remove the selected invoice and its own uploaded PDF only. Do not cascade.
     if (invoice.pdfPublicId) {
       try {
-        await cloudinary.uploader.destroy(
-          invoice.pdfPublicId,
-          {
-            resource_type: "raw",
-          }
-        );
+        await cloudinary.uploader.destroy(invoice.pdfPublicId, { resource_type: "raw" });
       } catch (deleteError) {
-        console.error(
-          "Invoice PDF deletion error:",
-          deleteError.message
-        );
+        console.error("Invoice PDF deletion error:", deleteError.message);
       }
     }
 
-    await invoice.deleteOne();
-
-    return res.status(200).json({
-      message: "Invoice deleted successfully",
-    });
+    await Invoice.deleteOne({ _id: invoice._id });
+    return res.status(200).json({ message: "Invoice deleted successfully" });
   } catch (error) {
-    console.error(
-      "Delete invoice error:",
-      error.message
-    );
-
-    return res.status(500).json({
-      message: "Server error",
-    });
+    console.error("Delete invoice error:", error.message);
+    return res.status(500).json({ message: "Server error" });
   }
 };
 

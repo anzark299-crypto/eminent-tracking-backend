@@ -1,4 +1,4 @@
-﻿const Distributor = require("../models/distributor");
+const Distributor = require("../models/distributor");
 
 // ==========================
 // CREATE DISTRIBUTOR
@@ -260,34 +260,17 @@ const updateDistributor = async (req, res) => {
 
 const deleteDistributor = async (req, res) => {
   try {
-    const distributor = await Distributor.findById(
-      req.params.id
-    );
-
+    const distributor = await Distributor.findById(req.params.id);
     if (!distributor) {
-      return res.status(404).json({
-        message: "Distributor not found",
-      });
+      return res.status(404).json({ message: "Distributor not found" });
     }
 
-    // Soft-delete: preserve the distributor _id and all linked history.
-    distributor.isArchived = true;
-    distributor.archivedAt = new Date();
-
-    await distributor.save();
-
-    res.status(200).json({
-      message: "Distributor archived successfully",
-    });
+    // Hard-delete only the selected distributor. Linked records are left untouched.
+    await Distributor.deleteOne({ _id: distributor._id });
+    return res.status(200).json({ message: "Distributor deleted successfully" });
   } catch (error) {
-    console.error(
-      "Delete distributor error:",
-      error.message
-    );
-
-    res.status(500).json({
-      message: "Server error",
-    });
+    console.error("Delete distributor error:", error.message);
+    return res.status(500).json({ message: "Server error" });
   }
 };
 

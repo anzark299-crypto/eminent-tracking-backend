@@ -668,53 +668,13 @@ const generateInstallments = ({
 const deleteCustomerService = async (req, res) => {
   try {
     const customerService = await CustomerService.findById(req.params.id);
-
     if (!customerService) {
-      return res.status(404).json({
-        message: "Customer service not found",
-      });
+      return res.status(404).json({ message: "Customer service not found" });
     }
 
-    if (customerService.tallyLinkedAutomatically === true) {
-      return res.status(409).json({
-        message: "Tally-linked services cannot be deleted here.",
-      });
-    }
-
-    const id = customerService._id;
-
-    const checks = await Promise.all([
-      Activity.exists({ customerService: id }),
-      CycleInventory.exists({ customerService: id }),
-      Invoice.exists({ customerService: id }),
-      PurchaseOrder.exists({ customerService: id }),
-      Quotation.exists({ customerService: id }),
-      ServiceCycle.exists({ customerService: id }),
-      TallyTransaction.exists({ customerService: id }),
-    ]);
-
-    const dependencies = [
-      "activity history",
-      "cycle inventory",
-      "invoices",
-      "purchase orders",
-      "quotations",
-      "service cycles",
-      "Tally transactions",
-    ].filter((label, index) => checks[index]);
-
-    if (dependencies.length > 0) {
-      return res.status(409).json({
-        message: `Cannot delete this customer service because it has linked records: ${dependencies.join(", ")}.`,
-        dependencies,
-      });
-    }
-
-    await customerService.deleteOne();
-
-    return res.status(200).json({
-      message: "Customer service deleted successfully",
-    });
+    // Delete only this assignment, regardless of Tally origin or linked records.
+    await CustomerService.deleteOne({ _id: customerService._id });
+    return res.status(200).json({ message: "Customer service deleted successfully" });
   } catch (error) {
     console.error("Delete customer service error:", error.message);
     return res.status(500).json({ message: "Server error" });

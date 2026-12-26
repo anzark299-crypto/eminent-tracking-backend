@@ -1006,65 +1006,25 @@ const updatePurchaseOrder = async (req, res) => {
 
 const deletePurchaseOrder = async (req, res) => {
   try {
-    const purchaseOrder = await PurchaseOrder.findById(
-      req.params.id
-    );
-
+    const purchaseOrder = await PurchaseOrder.findById(req.params.id);
     if (!purchaseOrder) {
-      return res.status(404).json({
-        message: "Purchase order not found",
-      });
+      return res.status(404).json({ message: "Purchase order not found" });
     }
 
-    if (purchaseOrder.tallyLinkedAutomatically === true) {
-      return res.status(409).json({
-        message: "Tally-linked purchase orders are read-only. Update them in TallyPrime.",
-      });
-    }
-
-    // Prevent deletion when invoices reference this purchase order.
-    const linkedInvoices = await Invoice.exists({
-      purchaseOrder: purchaseOrder._id,
-    });
-
-    if (linkedInvoices) {
-      return res.status(409).json({
-        message:
-          "This purchase order cannot be deleted because invoices are linked to it.",
-      });
-    }
-
-    // DELETE PDF
+    // Remove only the selected PO and its own uploaded PDF. Do not cascade.
     if (purchaseOrder.pdfPublicId) {
       try {
-        await cloudinary.uploader.destroy(
-          purchaseOrder.pdfPublicId,
-          {
-            resource_type: "raw",
-          }
-        );
+        await cloudinary.uploader.destroy(purchaseOrder.pdfPublicId, { resource_type: "raw" });
       } catch (deleteError) {
-        console.error(
-          "PDF deletion error:",
-          deleteError.message
-        );
+        console.error("PDF deletion error:", deleteError.message);
       }
     }
 
-    await purchaseOrder.deleteOne();
-
-    res.status(200).json({
-      message: "Purchase order deleted successfully",
-    });
+    await PurchaseOrder.deleteOne({ _id: purchaseOrder._id });
+    return res.status(200).json({ message: "Purchase order deleted successfully" });
   } catch (error) {
-    console.error(
-      "Delete purchase order error:",
-      error.message
-    );
-
-    res.status(500).json({
-      message: "Server error",
-    });
+    console.error("Delete purchase order error:", error.message);
+    return res.status(500).json({ message: "Server error" });
   }
 };
 

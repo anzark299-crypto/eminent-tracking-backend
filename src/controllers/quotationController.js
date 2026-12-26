@@ -807,79 +807,25 @@ const updateQuotation = async (req, res) => {
 
 const deleteQuotation = async (req, res) => {
   try {
-    const quotation = await Quotation.findById(
-      req.params.id
-    );
-
+    const quotation = await Quotation.findById(req.params.id);
     if (!quotation) {
-      return res.status(404).json({
-        message: "Quotation not found",
-      });
+      return res.status(404).json({ message: "Quotation not found" });
     }
 
-    // =====================================================
-    // DELETE PDF FROM CLOUDINARY
-    // =====================================================
-
+    // Remove only the selected quotation and its own uploaded PDF.
     if (quotation.pdfPublicId) {
       try {
-        await cloudinary.uploader.destroy(
-          quotation.pdfPublicId,
-          {
-            resource_type: "raw",
-          }
-        );
+        await cloudinary.uploader.destroy(quotation.pdfPublicId, { resource_type: "raw" });
       } catch (deleteError) {
-        console.error(
-          "Quotation PDF deletion error:",
-          deleteError.message
-        );
+        console.error("Quotation PDF deletion error:", deleteError.message);
       }
     }
 
-    // =====================================================
-    // HISTORY BEFORE DELETE
-    // =====================================================
-
-    try {
-      await QuotationHistory.create({
-        quotation: quotation._id,
-        action: "deleted",
-        description:
-          `Quotation ${quotation.quotationNumber} was deleted`,
-        performedBy:
-          req.user?.userId || null,
-      });
-    } catch (historyError) {
-      console.error(
-        "Quotation delete history error:",
-        historyError.message
-      );
-    }
-
-    // =====================================================
-    // DELETE QUOTATION
-    // =====================================================
-
-    await quotation.deleteOne();
-
-    // Delete quotation history too
-    await QuotationHistory.deleteMany({
-      quotation: quotation._id,
-    });
-
-    res.status(200).json({
-      message: "Quotation deleted successfully",
-    });
+    await Quotation.deleteOne({ _id: quotation._id });
+    return res.status(200).json({ message: "Quotation deleted successfully" });
   } catch (error) {
-    console.error(
-      "Delete quotation error:",
-      error.message
-    );
-
-    res.status(500).json({
-      message: "Server error",
-    });
+    console.error("Delete quotation error:", error.message);
+    return res.status(500).json({ message: "Server error" });
   }
 };
 

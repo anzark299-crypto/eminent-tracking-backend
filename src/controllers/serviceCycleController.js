@@ -1000,78 +1000,16 @@ const renewServiceCycle = async (req, res) => {
 const deleteServiceCycle = async (req, res) => {
   try {
     const { cycleId } = req.params;
-
     if (!isValidId(cycleId)) {
       return res.status(400).json({ message: "Invalid cycle ID." });
     }
 
     const cycle = await ServiceCycle.findById(cycleId);
-
     if (!cycle) {
       return res.status(404).json({ message: "Service cycle not found." });
     }
 
-    const [
-      quotations,
-      purchaseOrders,
-      invoices,
-      dependentCycles,
-      dependentCounterpartCycles,
-      cycleInventory,
-    ] = await Promise.all([
-      Quotation.exists({ serviceCycle: cycle._id }),
-      PurchaseOrder.exists({ serviceCycle: cycle._id }),
-      Invoice.exists({ serviceCycle: cycle._id }),
-      ServiceCycle.exists({ previousCycle: cycle._id }),
-      ServiceCycle.exists({ previousCounterpartCycle: cycle._id }),
-      CycleInventory.exists({
-        $or: [
-          { customerCycle: cycle._id },
-          { distributorCycle: cycle._id },
-        ],
-      }),
-    ]);
-
-    if (
-      quotations ||
-      purchaseOrders ||
-      invoices ||
-      dependentCycles ||
-      dependentCounterpartCycles ||
-      cycleInventory
-    ) {
-      return res.status(409).json({
-        message:
-          "This cycle cannot be deleted because it has linked documents or a renewal cycle. Remove or resolve those dependencies first. Cycles with inventory history cannot be deleted.",
-      });
-    }
-
-    // Detach only the reciprocal counterpart cycle.
-    // Keep the counterpart cycle and its documents intact.
-    if (cycle.counterpartCycle) {
-      await ServiceCycle.updateOne(
-        {
-          _id: cycle.counterpartCycle,
-          counterpartCycle: cycle._id,
-        },
-        {
-          $set: { counterpartCycle: null },
-        }
-      );
-
-      // Clear only a previous-counterpart reference to this cycle.
-      await ServiceCycle.updateOne(
-        {
-          _id: cycle.counterpartCycle,
-          previousCounterpartCycle: cycle._id,
-        },
-        {
-          $set: { previousCounterpartCycle: null },
-        }
-      );
-    }
-
-    // Payments are linked to invoices, so never delete payments here.
+    // Delete only the selected cycle. Linked documents and counterpart cycles remain.
     await ServiceCycle.deleteOne({ _id: cycle._id });
 
     return res.status(200).json({
@@ -1080,10 +1018,7 @@ const deleteServiceCycle = async (req, res) => {
     });
   } catch (error) {
     console.error("Delete service cycle error:", error);
-
-    return res.status(500).json({
-      message: "Failed to delete service cycle.",
-    });
+    return res.status(500).json({ message: "Failed to delete service cycle." });
   }
 };
 module.exports = {

@@ -198,28 +198,16 @@ const updateCustomer = async (req, res) => {
 const deleteCustomer = async (req, res) => {
   try {
     const customer = await Customer.findById(req.params.id);
-
     if (!customer) {
-      return res.status(404).json({
-        message: "Customer not found",
-      });
+      return res.status(404).json({ message: "Customer not found" });
     }
 
-    // Soft-delete: preserve the customer _id and all linked history.
-    customer.isArchived = true;
-    customer.archivedAt = new Date();
-
-    await customer.save();
-
-    res.status(200).json({
-      message: "Customer archived successfully",
-    });
+    // Hard-delete only the selected customer. Linked records are left untouched.
+    await Customer.deleteOne({ _id: customer._id });
+    return res.status(200).json({ message: "Customer deleted successfully" });
   } catch (error) {
     console.error("Delete customer error:", error.message);
-
-    res.status(500).json({
-      message: "Server error",
-    });
+    return res.status(500).json({ message: "Server error" });
   }
 };
 
